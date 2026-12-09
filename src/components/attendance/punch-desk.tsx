@@ -15,14 +15,64 @@ import {
 import { WorkTimer } from "@/components/attendance/work-timer";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
 import {
   IDEAL_BREAK_HOURS,
   IDEAL_WORKING_HOURS,
-  isHalfDayUnpaidWorkMode,
+  isHalfDayWorkMode,
 } from "@/lib/attendance/constants";
 import { formatDuration, parseDurationToMs } from "@/lib/attendance/time";
 import type { TodayAttendance } from "@/lib/attendance/client";
 import { cn } from "@/lib/utils";
+
+export function PunchDeskSkeleton() {
+  return (
+    <div
+      className="border-ex-border bg-ex-elevated overflow-hidden rounded-2xl border shadow-sm dark:shadow-none"
+      aria-busy
+      aria-live="polite"
+      aria-label="Loading punch desk"
+    >
+      <div className="from-teal-500/15 via-emerald-500/10 relative bg-gradient-to-br to-transparent px-6 pt-6 pb-8 sm:px-8 sm:pt-8 dark:from-teal-400/20 dark:via-emerald-500/10">
+        <div className="relative flex flex-col gap-6 lg:flex-row lg:items-center lg:justify-between">
+          <div className="space-y-3">
+            <Skeleton className="h-4 w-40 rounded-md" />
+            <div className="flex items-start gap-3">
+              <Skeleton className="size-12 shrink-0 rounded-2xl" />
+              <div className="space-y-2 pt-0.5">
+                <Skeleton className="h-7 w-48 rounded-md sm:w-56" />
+                <Skeleton className="h-4 w-64 max-w-full rounded-md sm:w-80" />
+              </div>
+            </div>
+            <Skeleton className="h-6 w-36 rounded-full" />
+          </div>
+          <div className="flex flex-col items-center gap-3 lg:w-48">
+            <Skeleton className="size-40 rounded-full" />
+            <Skeleton className="h-3 w-20 rounded-md" />
+          </div>
+        </div>
+      </div>
+
+      <div className="border-ex-border bg-ex-elevated space-y-4 border-t p-4 sm:p-6">
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+          {Array.from({ length: 4 }).map((_, index) => (
+            <div
+              key={index}
+              className="border-ex-border bg-ex-surface/60 space-y-2 rounded-xl border px-3 py-3"
+            >
+              <Skeleton className="h-3 w-16 rounded-md" />
+              <Skeleton className="h-5 w-20 rounded-md" />
+            </div>
+          ))}
+        </div>
+        <div className="flex flex-col gap-2 sm:flex-row">
+          <Skeleton className="h-11 w-full rounded-lg sm:max-w-xs" />
+          <Skeleton className="h-9 w-36 rounded-lg sm:ml-auto" />
+        </div>
+      </div>
+    </div>
+  );
+}
 
 type PunchPhase = "idle" | "working" | "break" | "done";
 type DayOutcome = "short" | "overtime" | "complete";
@@ -220,9 +270,12 @@ export function PunchDesk({
   const hasPunchedIn = today?.hasPunchedIn ?? false;
   const hasPunchedOut = today?.hasPunchedOut ?? false;
   const onBreak = today?.onBreak ?? false;
-  const isHalfDayLeave = isHalfDayUnpaidWorkMode(today?.workMode);
+  const isHalfDayLeave = isHalfDayWorkMode(today?.workMode);
+  const workGoalHours = today?.idealHours ?? (isHalfDayLeave ? 4 : IDEAL_WORKING_HOURS);
   const leavePunchBlocked = Boolean(today?.leavePunchBlocked);
   const leavePunchBlockMessage = today?.leavePunchBlockMessage?.trim() ?? "";
+  const leaveOpenSession = leavePunchBlocked && hasPunchedIn && !hasPunchedOut;
+  const showLeaveUnavailable = leavePunchBlocked && !leaveOpenSession;
   const phase = getPhase(today, hasPunchedIn, hasPunchedOut, onBreak);
   const dayOutcome = getDayOutcome(today);
   const shortfallAmount = parseShortfallAmount(today?.overtime);
@@ -237,7 +290,7 @@ export function PunchDesk({
     ? { label: "Overtime", value: "—", tone: "default" as const }
     : dayOutcome === "short" && shortfallAmount
       ? {
-          label: "Early out",
+          label: "Early Out",
           value: shortfallAmount,
           tone: "warning" as const,
         }
@@ -248,6 +301,10 @@ export function PunchDesk({
   const breakUsedMs =
     liveBreakUsedMs ??
     parseDurationToMs(today?.totalBreakTime ?? "") + (onBreak ? liveBreakSessionMs : 0);
+
+  if (loading && !today) {
+    return <PunchDeskSkeleton />;
+  }
 
   return (
     <div className="border-ex-border bg-ex-elevated overflow-hidden rounded-2xl border shadow-sm dark:shadow-none">
@@ -281,9 +338,13 @@ export function PunchDesk({
                 </p>
               </div>
             </div>
-            {today?.leavePunchBlocked ? (
+            {showLeaveUnavailable ? (
               <Badge variant="info" className="w-fit gap-1.5">
-                On leave — punch blocked
+                On Leave — Punch Blocked
+              </Badge>
+            ) : leaveOpenSession ? (
+              <Badge variant="info" className="w-fit gap-1.5">
+                On Leave After This Punch Out
               </Badge>
             ) : today?.status && hasPunchedIn ? (
               <Badge variant={statusBadgeVariant(today.status)} className="w-fit">
@@ -296,14 +357,19 @@ export function PunchDesk({
             ) : !hasPunchedIn ? (
               <Badge variant="info" className="w-fit gap-1.5">
                 <LogIn className="size-3.5" aria-hidden />
-                Punch in not done
+                Punch In Not Done
               </Badge>
             ) : null}
           </div>
 
           {loading ? (
-            <div className="flex h-40 items-center justify-center lg:w-48">
-              <Loader2 className="text-ex-muted size-8 animate-spin" />
+            <div
+              className="flex h-40 flex-col items-center justify-center gap-3 lg:w-48"
+              aria-busy
+              aria-label="Refreshing attendance"
+            >
+              <Skeleton className="size-40 rounded-full" />
+              <Skeleton className="h-3 w-20 rounded-md" />
             </div>
           ) : phase === "break" ? (
             <WorkTimer
@@ -318,7 +384,7 @@ export function PunchDesk({
             <WorkTimer
               workedMs={liveWorkedMs}
               showProgress
-              idealHours={today?.idealHours ?? IDEAL_WORKING_HOURS}
+              idealHours={workGoalHours}
             />
           ) : phase === "done" ? (
             <div
@@ -328,19 +394,19 @@ export function PunchDesk({
               )}
             >
               <p className="text-ex-muted text-xs font-semibold tracking-wider uppercase">
-                Today&apos;s total
+                Today&apos;s Total
               </p>
               <p className="text-ex-primary mt-1 font-mono text-3xl font-bold tabular-nums">
                 {today?.workingHours ?? "—"}
               </p>
               {dayOutcome === "short" && shortfallAmount ? (
                 <p className="mt-2 text-sm font-medium text-amber-600 dark:text-amber-400">
-                  {shortfallAmount} short of {IDEAL_WORKING_HOURS}h
+                  {shortfallAmount} Short of {workGoalHours}h
                 </p>
               ) : null}
               {dayOutcome === "overtime" && today?.overtime && today.overtime !== "—" ? (
                 <p className="mt-2 text-sm font-medium text-emerald-600 dark:text-emerald-400">
-                  +{today.overtime} overtime
+                  +{today.overtime} Overtime
                 </p>
               ) : null}
             </div>
@@ -360,20 +426,20 @@ export function PunchDesk({
       <div className="border-ex-border bg-ex-elevated space-y-4 border-t p-4 sm:p-6">
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
           <StatPill
-            label="Punch in"
+            label="Punch In"
             value={
-              hasPunchedIn ? (today?.punchIn ?? "") : leavePunchBlocked ? "On leave" : "Not done"
+              hasPunchedIn ? (today?.punchIn ?? "") : leavePunchBlocked ? "On Leave" : "Not Done"
             }
             highlight={hasPunchedIn}
             tone={hasPunchedIn ? "default" : leavePunchBlocked ? "info" : "pending"}
           />
-          <StatPill label="Punch out" value={today?.punchOut ?? ""} />
+          <StatPill label="Punch Out" value={today?.punchOut ?? ""} />
           <StatPill
             label="Break"
             value={
               hasPunchedIn
                 ? isHalfDayLeave
-                  ? "Not allowed"
+                  ? "Not Allowed"
                   : formatDuration(breakUsedMs)
                 : "0h 0m"
             }
@@ -383,7 +449,7 @@ export function PunchDesk({
           <StatPill label={fourthStat.label} value={fourthStat.value} tone={fourthStat.tone} />
         </div>
 
-        {leavePunchBlocked && leavePunchBlockMessage ? (
+        {showLeaveUnavailable && leavePunchBlockMessage ? (
           <div
             role="status"
             className="border-ex-chip-info-border bg-ex-chip-info-bg flex items-start gap-3 rounded-xl border px-4 py-3"
@@ -392,7 +458,7 @@ export function PunchDesk({
               <Sun className="text-ex-chip-info-fg size-4" aria-hidden />
             </div>
             <div className="min-w-0 space-y-0.5">
-              <p className="text-ex-chip-info-fg text-sm font-semibold">Punch unavailable</p>
+              <p className="text-ex-chip-info-fg text-sm font-semibold">Punch Unavailable</p>
               <p className="text-ex-chip-info-fg/90 text-sm leading-relaxed">
                 {leavePunchBlockMessage}
               </p>
@@ -410,11 +476,11 @@ export function PunchDesk({
             </div>
             <div className="min-w-0 space-y-0.5">
               <p className="text-sm font-semibold text-amber-950 dark:text-amber-50">
-                Punched out early
+                Punched Out Early
               </p>
               <p className="text-sm leading-relaxed text-amber-900/85 dark:text-amber-100/85">
                 You left <span className="font-semibold tabular-nums">{shortfallAmount}</span>{" "}
-                before your {IDEAL_WORKING_HOURS}h work goal
+                before your {workGoalHours}h work goal
                 {today?.punchOut ? (
                   <>
                     {" "}
@@ -446,7 +512,7 @@ export function PunchDesk({
               ) : (
                 <LogIn className="size-5" />
               )}
-              {actingAction === "punch-in" ? "Starting your day…" : "Punch in — Start my day"}
+              {actingAction === "punch-in" ? "Starting Your Day…" : "Punch In — Start My Day"}
             </Button>
           ) : null}
 
@@ -464,13 +530,13 @@ export function PunchDesk({
                 ) : (
                   <Coffee className="size-5" />
                 )}
-                Take a break
+                Take A Break
               </Button>
               <Button
                 size="lg"
                 variant="secondary"
                 className="h-12 min-w-[160px] gap-2 font-semibold"
-                disabled={acting || loading || leavePunchBlocked}
+                disabled={acting || loading || (leavePunchBlocked && !leaveOpenSession)}
                 onClick={onPunchOut}
               >
                 {actingAction === "punch-out" ? (
@@ -478,7 +544,7 @@ export function PunchDesk({
                 ) : (
                   <LogOut className="size-5" />
                 )}
-                Punch out
+                Punch Out
               </Button>
             </>
           ) : null}
@@ -487,7 +553,7 @@ export function PunchDesk({
             <Button
               size="lg"
               className="h-12 min-w-[200px] flex-1 gap-2 text-base font-semibold sm:flex-none"
-              disabled={acting || loading || leavePunchBlocked}
+              disabled={acting || loading || (leavePunchBlocked && !leaveOpenSession)}
               onClick={onBreakEnd}
             >
               {actingAction === "break-end" ? (
@@ -495,7 +561,7 @@ export function PunchDesk({
               ) : (
                 <Sparkles className="size-5" />
               )}
-              {actingAction === "break-end" ? "Wrapping up break…" : "Back to work"}
+              {actingAction === "break-end" ? "Wrapping Up Break…" : "Back to Work"}
             </Button>
           ) : null}
 
@@ -520,7 +586,7 @@ export function PunchDesk({
               className="text-ex-muted sm:ml-auto"
               onClick={onRequestCorrection}
             >
-              Request correction
+              Request Correction
             </Button>
           ) : null}
         </div>

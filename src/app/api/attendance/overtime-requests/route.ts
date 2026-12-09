@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { OVERTIME_REQUEST_STATUS, WORKING_STATUS } from "@/lib/attendance/constants";
 import {
   createOvertimeRequest,
+  getOvertimeRequestById,
   listOvertimeRequests,
   reviewOvertimeRequest,
 } from "@/lib/attendance/overtime-requests";
@@ -16,7 +17,11 @@ import {
   toAttendanceStorageRef,
 } from "@/lib/attendance/repository";
 import { withActiveSession } from "@/lib/auth/api-guard";
-import { canManageEmployees, canReviewOvertime } from "@/lib/auth/server";
+import {
+  canManageEmployees,
+  canReviewOvertime,
+  canReviewOvertimeRequest,
+} from "@/lib/auth/server";
 import { toApiErrorMessage } from "@/lib/api/user-facing-error";
 
 function isPositiveOvertime(value: string): boolean {
@@ -111,6 +116,7 @@ export const POST = withActiveSession(async (req, user) => {
       date,
       overtime: target.overtime,
       comment,
+      requestedByRole: user.role,
     });
     return NextResponse.json({ success: true, request });
   } catch (error: unknown) {
@@ -141,17 +147,41 @@ export const PATCH = withActiveSession(async (req, user) => {
     }
     if (
       status !== OVERTIME_REQUEST_STATUS.APPROVED &&
-      status !== OVERTIME_REQUEST_STATUS.REJECTED
+      status !== OVERTIME_REQUEST_STATUS.REJECTED &&
+      status !== OVERTIME_REQUEST_STATUS.CANCELLED
     ) {
       return NextResponse.json(
-        { success: false, message: "Status must be Approved or Rejected" },
+        { success: false, message: "Status must be Approved, Rejected, or Cancelled" },
         { status: 400 },
+      );
+    }
+
+    const existing = await getOvertimeRequestById(id);
+    if (!existing) {
+      return NextResponse.json(
+        { success: false, message: "Overtime request not found" },
+        { status: 404 },
+      );
+    }
+    if (!canReviewOvertimeRequest(user.role, existing.requestedByRole)) {
+      return NextResponse.json(
+        {
+          success: false,
+          message:
+            status === OVERTIME_REQUEST_STATUS.CANCELLED
+              ? "Only Super Admin can cancel overtime requests submitted by HR"
+              : "Only Super Admin can accept or reject overtime requests submitted by HR",
+        },
+        { status: 403 },
       );
     }
 
     const request = await reviewOvertimeRequest({
       id,
-      status,
+      status: status as
+        | typeof OVERTIME_REQUEST_STATUS.APPROVED
+        | typeof OVERTIME_REQUEST_STATUS.REJECTED
+        | typeof OVERTIME_REQUEST_STATUS.CANCELLED,
       remarks,
       reviewerName: user.name,
     });

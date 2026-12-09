@@ -13,12 +13,15 @@ import { DataTable } from "@/components/ui/data-table";
 import { Input } from "@/components/ui/input";
 import { MonthYearPicker } from "@/components/ui/month-year-picker";
 import { Select } from "@/components/ui/select";
+import { SearchableSelect } from "@/components/ui/searchable-select";
 import { ROLES } from "@/app/consts/common";
 import { useAuth } from "@/contexts/auth-provider";
+import { useNotifications } from "@/contexts/notifications-provider";
 import { toUserFacingActionError, toUserFacingFetchError } from "@/lib/api/user-facing-error";
 import { canManageEmployees } from "@/lib/auth/roles";
 import { buildFullMonthYearPeriodOptions } from "@/lib/attendance/period-options";
 import { parseEmployeeListApiResponse, pickSheetRowFields } from "@/lib/employee";
+import { getDaysInMonth } from "@/lib/payroll/working-days";
 import type { Column } from "@/types/table";
 
 type SalarySlipRow = {
@@ -64,6 +67,8 @@ type PendingSalaryRevision = {
 
 type HistoryTableRow = {
   id: string;
+  sheetRow: number;
+  employeeSheetRow: number;
   employee: string;
   totalSalary: string;
   effectiveFrom: string;
@@ -73,6 +78,11 @@ type HistoryTableRow = {
   professionalTax: string;
   lwf: string;
   status: string;
+  rawEffectiveFrom: string;
+  basic: number;
+  loyaltyBonus: number;
+  professionalTaxAmount: number;
+  lwfAmount: number;
 };
 
 function formatInr(amount: number): string {
@@ -138,8 +148,34 @@ function salaryHistoryDisplayStatus(record: SalaryHistoryRecord): string {
   return "Active";
 }
 
+/** Active history rows with a usable salary amount. */
+function isUsableSalaryHistory(record: SalaryHistoryRecord): boolean {
+  return (
+    String(record.status ?? "").toLowerCase() === "active" &&
+    Boolean(String(record.effectiveFrom ?? "").trim()) &&
+    Number(record.basic) > 0
+  );
+}
+
+function periodBounds(year: number, monthIndex: number): { start: string; end: string } {
+  const month = monthIndex + 1;
+  const start = `${year}-${String(month).padStart(2, "0")}-01`;
+  const end = `${year}-${String(month).padStart(2, "0")}-${String(getDaysInMonth(year, month)).padStart(2, "0")}`;
+  return { start, end };
+}
+
+function coversPeriod(record: SalaryHistoryRecord, periodStart: string, periodEnd: string): boolean {
+  const from = String(record.effectiveFrom ?? "").slice(0, 10);
+  const to = String(record.effectiveTo ?? "").slice(0, 10);
+  if (!from) return false;
+  if (from > periodEnd) return false;
+  if (to && to < periodStart) return false;
+  return true;
+}
+
 export default function SalarySlipsPage() {
   const { user } = useAuth();
+  const { pushToast } = useNotifications();
   const canManage = user ? canManageEmployees(user.role) : false;
 
   const [slips, setSlips] = useState<SalarySlipRow[]>([]);
@@ -155,6 +191,11 @@ export default function SalarySlipsPage() {
   const [pendingDelete, setPendingDelete] = useState<SalarySlipRow | null>(null);
   const [deletingSlip, setDeletingSlip] = useState(false);
   const [pendingRevision, setPendingRevision] = useState<PendingSalaryRevision | null>(null);
+  const [editingHistorySheetRow, setEditingHistorySheetRow] = useState<number | null>(null);
+  const [pendingHistoryDelete, setPendingHistoryDelete] = useState<SalaryHistoryRecord | null>(
+    null,
+  );
+  const [deletingHistory, setDeletingHistory] = useState(false);
 
   const periods = useMemo(() => buildFullMonthYearPeriodOptions(), []);
 
@@ -164,15 +205,36 @@ export default function SalarySlipsPage() {
   const [loyaltyBonus, setLoyaltyBonus] = useState("10");
   const [professionalTax, setProfessionalTax] = useState("200");
   const [lwf, setLwf] = useState("6");
-  const [error, setError] = useState<string | null>(null);
-  const [successMessage, setSuccessMessage] = useState<string | null>(null);
+
+  /** Employees eligible for Generate & Release (must have effective salary for the selected month). */
+  const generateEligibleEmployees = useMemo(() => {
+    const usable = historyRecords.filter(isUsableSalaryHistory);
+    if (year == null || month == null) {
+      const sheetRows = new Set(usable.map((r) => r.employeeSheetRow));
+      return employees.filter((e) => sheetRows.has(Number(e.sheetRow)));
+    }
+
+    const { start, end } = periodBounds(year, month);
+    const sheetRows = new Set(
+      usable.filter((r) => coversPeriod(r, start, end)).map((r) => r.employeeSheetRow),
+    );
+    return employees.filter((e) => sheetRows.has(Number(e.sheetRow)));
+  }, [employees, historyRecords, year, month]);
+
+  /** Keep selection only while that employee is still eligible for the current filters. */
+  const selectedGenerateEmployee = useMemo(() => {
+    if (!targetEmployee) return "";
+    return generateEligibleEmployees.some((e) => e.sheetRow === targetEmployee)
+      ? targetEmployee
+      : "";
+  }, [generateEligibleEmployees, targetEmployee]);
 
   const loadSlips = useCallback(async () => {
     setLoading(true);
     try {
       const params = new URLSearchParams({ mode: "list" });
       if (canManage) {
-        if (targetEmployee) params.set("employeeSheetRow", targetEmployee);
+        if (selectedGenerateEmployee) params.set("employeeSheetRow", selectedGenerateEmployee);
         if (year != null) params.set("year", String(year));
         if (month != null) params.set("month", String(month + 1));
       }
@@ -213,12 +275,15 @@ export default function SalarySlipsPage() {
       );
     } catch (error) {
       console.error(error);
-      setSlips([]);
-      setError(toUserFacingFetchError(error));
+      pushToast({
+        title: "Couldn’t Load Salary Slips",
+        body: toUserFacingFetchError(error),
+        variant: "error",
+      });
     } finally {
       setLoading(false);
     }
-  }, [month, targetEmployee, year, canManage]);
+  }, [month, selectedGenerateEmployee, year, canManage, pushToast]);
 
   const loadEmployees = useCallback(async () => {
     if (!canManage) return;
@@ -247,16 +312,19 @@ export default function SalarySlipsPage() {
           .filter((e) => e.role.trim().toLowerCase() !== ROLES.SUPER_ADMIN)
           .map((e) => ({
             sheetRow: e.sheetRow,
-            name: `${e.name} (${e.employeeId})`,
+            name: e.name.trim() || "Employee",
             salary: salaryBySheetRow.get(e.sheetRow) ?? "",
           }))
           .sort((a, b) => a.name.localeCompare(b.name)),
       );
     } catch (error) {
-      console.error(error);
-      setError(toUserFacingFetchError(error));
+      pushToast({
+        title: "Couldn’t Load Employees",
+        body: toUserFacingFetchError(error),
+        variant: "error",
+      });
     }
-  }, [canManage]);
+  }, [canManage, pushToast]);
 
   const loadHistory = useCallback(async () => {
     if (!canManage) return;
@@ -276,18 +344,28 @@ export default function SalarySlipsPage() {
     } catch (error) {
       console.error(error);
       setHistoryRecords([]);
-      setError(toUserFacingFetchError(error));
+      pushToast({
+        title: "Couldn’t Load Salary History",
+        body: toUserFacingFetchError(error),
+        variant: "error",
+      });
     } finally {
       setHistoryLoading(false);
     }
-  }, [canManage]);
+  }, [canManage, pushToast]);
 
+  // Roster + salary history are relatively stable — load once (not on every period filter change).
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    void loadEmployees();
+    void loadHistory();
+  }, [loadEmployees, loadHistory]);
+
+  // Slip list depends on period / employee filters.
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void loadSlips();
-    void loadEmployees();
-    void loadHistory();
-  }, [loadSlips, loadEmployees, loadHistory]);
+  }, [loadSlips]);
 
   const handlePeriodChange = (nextYear: number | null, nextMonth: number | null) => {
     setYear(nextYear);
@@ -322,6 +400,8 @@ export default function SalarySlipsPage() {
 
       return {
         id: `${record.sheetRow}-${record.employeeSheetRow}-${record.effectiveFrom}-${index}`,
+        sheetRow: record.sheetRow,
+        employeeSheetRow: record.employeeSheetRow,
         employee,
         totalSalary: formatInr(historyTotalSalary(record)),
         effectiveFrom: formatDate(record.effectiveFrom),
@@ -331,6 +411,11 @@ export default function SalarySlipsPage() {
         professionalTax: formatInr(record.professionalTax),
         lwf: formatInr(record.lwf),
         status: salaryHistoryDisplayStatus(record),
+        rawEffectiveFrom: String(record.effectiveFrom ?? "").slice(0, 10),
+        basic: Number(record.basic || 0),
+        loyaltyBonus: Number(record.loyaltyBonus || 0),
+        professionalTaxAmount: Number(record.professionalTax || 0),
+        lwfAmount: Number(record.lwf || 0),
       };
     });
   }, [filteredHistoryRecords, employees]);
@@ -339,10 +424,10 @@ export default function SalarySlipsPage() {
     () => [
       { key: "employee", header: "Employee", sortable: true },
       { key: "totalSalary", header: "Total Salary" },
-      { key: "period", header: "Effective period" },
-      { key: "effectiveFrom", header: "Start date" },
-      { key: "effectiveTo", header: "End date" },
-      { key: "loyalty", header: "Loyalty" },
+      { key: "period", header: "Effective Period" },
+      { key: "effectiveFrom", header: "Start Date" },
+      { key: "effectiveTo", header: "End Date" },
+      { key: "loyalty", header: "Loyalty %" },
       { key: "professionalTax", header: "PT" },
       { key: "lwf", header: "LWF" },
       {
@@ -350,26 +435,90 @@ export default function SalarySlipsPage() {
         header: "Status",
         render: (row) => <Badge variant={statusVariant(row.status)}>{row.status}</Badge>,
       },
+      {
+        key: "actions",
+        header: "Actions",
+        sticky: "right",
+        render: (row) => (
+          <div className="flex gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy || deletingHistory}
+              onClick={() => {
+                setEditingHistorySheetRow(row.sheetRow);
+                setHistoryEmployeeSheetRow(String(row.employeeSheetRow));
+                setEffectiveFrom(row.rawEffectiveFrom);
+                setBasic(String(row.basic));
+                setLoyaltyBonus(String(row.loyaltyBonus || 10));
+                setProfessionalTax(String(row.professionalTaxAmount || 200));
+                setLwf(String(row.lwfAmount || 6));
+                if (typeof window !== "undefined") {
+                  window.scrollTo({ top: document.body.scrollHeight, behavior: "smooth" });
+                }
+              }}
+            >
+              Edit
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              className="text-red-600"
+              disabled={busy || deletingHistory}
+              onClick={() => {
+                const record = historyRecords.find((item) => item.sheetRow === row.sheetRow);
+                if (record) setPendingHistoryDelete(record);
+              }}
+            >
+              Delete
+            </Button>
+          </div>
+        ),
+      },
     ],
-    [],
+    [busy, deletingHistory, historyRecords],
   );
 
   const generateSlips = async () => {
     if (year == null || month == null) {
-      setSuccessMessage(null);
-      setError("Select year and month before generating slips.");
+      pushToast({
+        title: "Select a Time",
+        body: "Select year and month before generating slips.",
+        variant: "error",
+      });
       return;
     }
 
+    if (generateEligibleEmployees.length === 0) {
+      pushToast({
+        title: "No Eligible Employees",
+        body: "No employees have an effective salary covering this period. Add a salary revision first.",
+        variant: "error",
+      });
+      return;
+    }
+
+    if (selectedGenerateEmployee) {
+      const eligible = generateEligibleEmployees.some(
+        (e) => e.sheetRow === selectedGenerateEmployee,
+      );
+      if (!eligible) {
+        pushToast({
+          title: "Employee Not Eligible",
+          body: "Selected employee has no effective salary for this period. Choose another employee or add a salary revision.",
+          variant: "error",
+        });
+        return;
+      }
+    }
+
     setBusy(true);
-    setError(null);
-    setSuccessMessage(null);
     try {
       const payload: Record<string, unknown> = {
         year,
         month: month + 1,
       };
-      if (targetEmployee) payload.employeeSheetRow = Number(targetEmployee);
+      if (selectedGenerateEmployee) payload.employeeSheetRow = Number(selectedGenerateEmployee);
       const res = await fetch("/api/salary-slips?mode=generate", {
         method: "POST",
         credentials: "include",
@@ -379,14 +528,49 @@ export default function SalarySlipsPage() {
       const data = await readResponseJson<{
         success?: boolean;
         message?: string;
+        generated?: unknown[];
+        skipped?: Array<{ employeeName?: string; reason?: string }>;
         [key: string]: unknown;
       }>(res, "action");
       if (!data.success) {
         throw new Error(toUserFacingActionError(data.message ?? "Failed to generate salary slips"));
       }
+      const count = Array.isArray(data.generated) ? data.generated.length : 0;
+      if (count === 0) {
+        const skipReasons = Array.isArray(data.skipped)
+          ? data.skipped
+              .map((item) => {
+                const name = String(item.employeeName ?? "Employee").trim();
+                const reason = String(item.reason ?? "").trim();
+                return reason ? `${name}: ${reason}` : "";
+              })
+              .filter(Boolean)
+          : [];
+        pushToast({
+          title: "No Slips Generated",
+          body:
+            skipReasons.length > 0
+              ? skipReasons.slice(0, 3).join(" · ")
+              : "Employees may already have a slip for this month, or lack effective salary for the period.",
+          variant: "error",
+        });
+      } else {
+        pushToast({
+          title: "Salary Slips Released",
+          body:
+            count === 1
+              ? "Generated and released 1 salary slip."
+              : `Generated and released ${count} salary slips.`,
+          variant: "success",
+        });
+      }
       await loadSlips();
     } catch (error) {
-      setError(toUserFacingActionError(error));
+      pushToast({
+        title: "Generate Failed",
+        body: toUserFacingActionError(error),
+        variant: "error",
+      });
     } finally {
       setBusy(false);
     }
@@ -395,25 +579,50 @@ export default function SalarySlipsPage() {
   const addSalaryHistory = async () => {
     const selectedRow = Number(historyEmployeeSheetRow);
     if (!Number.isInteger(selectedRow) || selectedRow < 2) {
-      setSuccessMessage(null);
-      setError("Select an employee first.");
+      pushToast({
+        title: "Select an Employee",
+        body: "Choose an employee before saving a salary revision.",
+        variant: "error",
+      });
       return;
     }
     if (!effectiveFrom.trim()) {
-      setSuccessMessage(null);
-      setError("Select an effective date.");
+      pushToast({
+        title: "Effective Date Required",
+        body: "Select an effective date.",
+        variant: "error",
+      });
       return;
     }
     const basicAmount = Number(basic || 0);
     if (!(basicAmount > 0)) {
-      setSuccessMessage(null);
-      setError("Enter a salary greater than 0.");
+      pushToast({
+        title: "Invalid Salary",
+        body: "Enter a salary greater than 0.",
+        variant: "error",
+      });
       return;
     }
     const lwfAmount = Number(lwf || 0);
     if (!(lwfAmount > 0)) {
-      setSuccessMessage(null);
-      setError("Enter LWF greater than 0.");
+      pushToast({
+        title: "Invalid LWF",
+        body: "Enter LWF greater than 0.",
+        variant: "error",
+      });
+      return;
+    }
+
+    // Editing an existing period updates in place — no replace confirmation.
+    if (editingHistorySheetRow != null) {
+      await submitSalaryHistory({
+        selectedRow,
+        employeeName: employees.find((e) => e.sheetRow === historyEmployeeSheetRow)?.name,
+        effectiveFrom,
+        basicAmount,
+        lwfAmount,
+        sheetRow: editingHistorySheetRow,
+      });
       return;
     }
 
@@ -457,16 +666,17 @@ export default function SalarySlipsPage() {
     effectiveFrom: string;
     basicAmount: number;
     lwfAmount: number;
+    sheetRow?: number;
   }) => {
     setBusy(true);
-    setError(null);
-    setSuccessMessage(null);
     try {
+      const isEdit = payload.sheetRow != null;
       const res = await fetch("/api/salary-history", {
-        method: "POST",
+        method: isEdit ? "PATCH" : "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          ...(isEdit ? { sheetRow: payload.sheetRow } : {}),
           employeeSheetRow: payload.selectedRow,
           employeeName: payload.employeeName,
           effectiveFrom: payload.effectiveFrom,
@@ -483,9 +693,22 @@ export default function SalarySlipsPage() {
         message?: string;
         [key: string]: unknown;
       }>(res, "action");
-      if (!data.success) throw new Error(data.message ?? "Failed to save salary history");
+      if (!data.success) {
+        throw new Error(
+          toUserFacingActionError(
+            data.message ?? (isEdit ? "Failed to update salary history" : "Failed to save salary history"),
+          ),
+        );
+      }
       setPendingRevision(null);
-      setSuccessMessage("Salary history saved");
+      setEditingHistorySheetRow(null);
+      pushToast({
+        title: isEdit ? "Salary Revision Updated" : "Salary Revision Saved",
+        body: isEdit
+          ? "Effective salary period was updated successfully."
+          : "Salary history was updated successfully.",
+        variant: "success",
+      });
       setEmployees((prev) =>
         prev.map((employee) =>
           employee.sheetRow === String(payload.selectedRow)
@@ -497,7 +720,11 @@ export default function SalarySlipsPage() {
       setEffectiveFrom("");
       await loadHistory();
     } catch (error) {
-      setError(toUserFacingActionError(error));
+      pushToast({
+        title: "Save Failed",
+        body: toUserFacingActionError(error),
+        variant: "error",
+      });
     } finally {
       setBusy(false);
     }
@@ -516,8 +743,6 @@ export default function SalarySlipsPage() {
 
   const deleteSlip = async (slip: SalarySlipRow) => {
     setDeletingSlip(true);
-    setError(null);
-    setSuccessMessage(null);
     try {
       const res = await fetch(`/api/salary-slips?slipId=${encodeURIComponent(slip.slipId)}`, {
         method: "DELETE",
@@ -528,13 +753,63 @@ export default function SalarySlipsPage() {
         message?: string;
         [key: string]: unknown;
       }>(res, "action");
-      if (!data.success) throw new Error(data.message ?? "Failed to delete slip");
+      if (!data.success) {
+        throw new Error(toUserFacingActionError(data.message ?? "Failed to delete slip"));
+      }
       setPendingDelete(null);
+      pushToast({
+        title: "Slip Deleted",
+        body: "The salary slip was removed.",
+        variant: "success",
+      });
       await loadSlips();
     } catch (error) {
-      setError(toUserFacingActionError(error));
+      pushToast({
+        title: "Delete Failed",
+        body: toUserFacingActionError(error),
+        variant: "error",
+      });
     } finally {
       setDeletingSlip(false);
+    }
+  };
+
+  const deleteHistoryRecord = async (record: SalaryHistoryRecord) => {
+    setDeletingHistory(true);
+    try {
+      const res = await fetch(
+        `/api/salary-history?sheetRow=${encodeURIComponent(String(record.sheetRow))}`,
+        {
+          method: "DELETE",
+          credentials: "include",
+        },
+      );
+      const data = await readResponseJson<{
+        success?: boolean;
+        message?: string;
+      }>(res, "action");
+      if (!data.success) {
+        throw new Error(toUserFacingActionError(data.message ?? "Failed to delete salary history"));
+      }
+      if (editingHistorySheetRow === record.sheetRow) {
+        setEditingHistorySheetRow(null);
+        setEffectiveFrom("");
+      }
+      setPendingHistoryDelete(null);
+      pushToast({
+        title: "Effective Salary Deleted",
+        body: "The salary history period was removed.",
+        variant: "success",
+      });
+      await loadHistory();
+    } catch (error) {
+      pushToast({
+        title: "Delete Failed",
+        body: toUserFacingActionError(error),
+        variant: "error",
+      });
+    } finally {
+      setDeletingHistory(false);
     }
   };
 
@@ -544,20 +819,7 @@ export default function SalarySlipsPage() {
 
   return (
     <div className="space-y-8">
-      <PageHeader
-        title="Salary Slips"
-        description="Pay slips with secure download, month-wise release, and percentage-based deductions."
-      />
-      {error ? (
-        <p className="border-ex-banner-danger-border bg-ex-banner-danger-bg text-ex-banner-danger-fg rounded-xl border px-4 py-3 text-sm">
-          {error}
-        </p>
-      ) : null}
-      {successMessage ? (
-        <p className="border-ex-chip-success-border bg-ex-chip-success-bg text-ex-chip-success-fg rounded-xl border px-4 py-3 text-sm">
-          {successMessage}
-        </p>
-      ) : null}
+      <PageHeader title="Salary Slips"/>
       {canManage ? (
         <div className="flex flex-wrap items-end gap-4">
           <MonthYearPicker
@@ -565,24 +827,35 @@ export default function SalarySlipsPage() {
             month={month}
             periods={periods}
             allowAll
-            label="Period"
+            label="Time"
             onChange={handlePeriodChange}
           />
           <div className="w-auto min-w-48 flex-1 sm:flex-none">
             <label className="text-ex-muted mb-1 block text-xs font-medium">Employee</label>
-            <Select value={targetEmployee} onChange={(e) => setTargetEmployee(e.target.value)}>
-              <option value="">All Active Employees</option>
-              {employees.map((e) => (
-                <option key={e.sheetRow} value={e.sheetRow}>
-                  {e.name}
-                </option>
-              ))}
-            </Select>
+            <SearchableSelect
+              value={selectedGenerateEmployee}
+              onChange={setTargetEmployee}
+              placeholder="All With Effective Salary"
+              searchPlaceholder="Search Employee…"
+              emptyMessage="No Employees Found"
+              options={[
+                { value: "", label: "All With Effective Salary" },
+                ...generateEligibleEmployees.map((e) => ({
+                  value: e.sheetRow,
+                  label: e.name,
+                })),
+              ]}
+            />
           </div>
           <Button
             variant="outline"
             onClick={generateSlips}
-            disabled={busy}
+            disabled={
+              busy ||
+              year == null ||
+              month == null ||
+              (year != null && month != null && generateEligibleEmployees.length === 0)
+            }
             className="ml-auto"
             style={{ maxWidth: "180px", justifySelf: "end" }}
           >
@@ -597,11 +870,11 @@ export default function SalarySlipsPage() {
             loading={loading}
             rows={slips}
             columns={[
-              { key: "title", header: "Pay period" },
-              ...(canManage ? [{ key: "employeeName" as const, header: "Employee name" }] : []),
-              { key: "netPay", header: "Net pay" },
+              { key: "title", header: "Pay Period" },
+              ...(canManage ? [{ key: "employeeName" as const, header: "Employee Name" }] : []),
+              { key: "netPay", header: "Net Pay" },
               { key: "overtime", header: "OT" },
-              { key: "totalPay", header: "Total pay" },
+              { key: "totalPay", header: "Total Pay" },
               { key: "status", header: "Status" },
               {
                 key: "slipId",
@@ -618,7 +891,6 @@ export default function SalarySlipsPage() {
                         className="text-red-600"
                         disabled={busy || deletingSlip}
                         onClick={() => {
-                          setError(null);
                           setPendingDelete(row);
                         }}
                       >
@@ -637,11 +909,15 @@ export default function SalarySlipsPage() {
         <Card>
           <CardContent className="space-y-4 p-4">
             <div className="space-y-1">
-              <h3 className="text-sm font-semibold">Salary History (Effective Dated)</h3>
+              <h3 className="text-sm font-semibold">
+                {editingHistorySheetRow
+                  ? "Edit Salary History (Effective From Date)"
+                  : "Salary History (Effective From Date)"}
+              </h3>
               <p className="text-ex-muted text-xs">
-                All employees&apos; effective salary periods are listed below. Select an employee to
-                filter that list and to add a new revision (replaces their current effective
-                salary).
+                {editingHistorySheetRow
+                  ? "Update the selected effective salary period, then save changes."
+                  : "All employees' effective salary periods are listed below. Select an employee to filter that list and to add a new revision (replaces their current effective salary)."}
               </p>
             </div>
 
@@ -650,22 +926,26 @@ export default function SalarySlipsPage() {
                 <p className="text-ex-muted mt-1.5 max-w-sm text-sm leading-relaxed">
                   Select Employee
                 </p>
-                <Select
+                <SearchableSelect
                   value={historyEmployeeSheetRow}
-                  onChange={(e) => {
-                    const sheetRow = e.target.value;
+                  onChange={(sheetRow) => {
                     setHistoryEmployeeSheetRow(sheetRow);
+                    setEditingHistorySheetRow(null);
                     const employee = employees.find((item) => item.sheetRow === sheetRow);
                     setBasic(employee?.salary ?? "");
+                    setEffectiveFrom("");
                   }}
-                >
-                  <option value="">All</option>
-                  {employees.map((e) => (
-                    <option key={e.sheetRow} value={e.sheetRow}>
-                      {e.name}
-                    </option>
-                  ))}
-                </Select>
+                  placeholder="All"
+                  searchPlaceholder="Search Employee…"
+                  emptyMessage="No Employees Found"
+                  options={[
+                    { value: "", label: "All" },
+                    ...employees.map((e) => ({
+                      value: e.sheetRow,
+                      label: e.name,
+                    })),
+                  ]}
+                />
               </div>
               <div>
                 <p className="text-ex-muted mt-1.5 max-w-sm text-sm leading-relaxed">
@@ -727,12 +1007,38 @@ export default function SalarySlipsPage() {
                 />
               </div>
             </div>
-            <Button
-              onClick={() => void addSalaryHistory()}
-              disabled={busy || !historyEmployeeSheetRow || !effectiveFrom || !basic || !lwf}
-            >
-              Save salary revision
-            </Button>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                onClick={() => void addSalaryHistory()}
+                disabled={busy || !historyEmployeeSheetRow || !effectiveFrom || !basic || !lwf}
+              >
+                {busy
+                  ? "Saving…"
+                  : editingHistorySheetRow
+                    ? "Update Salary Revision"
+                    : "Save Salary Revision"}
+              </Button>
+              {editingHistorySheetRow != null ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => {
+                    setEditingHistorySheetRow(null);
+                    setEffectiveFrom("");
+                    const employee = employees.find(
+                      (item) => item.sheetRow === historyEmployeeSheetRow,
+                    );
+                    setBasic(employee?.salary ?? "");
+                    setLoyaltyBonus("10");
+                    setProfessionalTax("200");
+                    setLwf("6");
+                  }}
+                >
+                  Cancel Edit
+                </Button>
+              ) : null}
+            </div>
 
             <div className="space-y-2 pt-2">
               <div className="flex items-center justify-between gap-3">
@@ -756,7 +1062,7 @@ export default function SalarySlipsPage() {
                 loading={historyLoading}
                 columns={historyColumns}
                 rows={historyTableRows}
-                emptyTitle="No salary history"
+                emptyTitle="No Salary History"
                 emptyDescription={
                   historyEmployeeSheetRow
                     ? "No effective salary records for this employee yet."
@@ -770,7 +1076,7 @@ export default function SalarySlipsPage() {
 
       <ConfirmationDialog
         open={Boolean(pendingRevision)}
-        title="Replace current salary?"
+        title="Replace Current Salary?"
         description={
           pendingRevision ? (
             <>
@@ -800,7 +1106,7 @@ export default function SalarySlipsPage() {
 
       <ConfirmationDialog
         open={Boolean(pendingDelete)}
-        title="Delete salary slip?"
+        title="Delete Salary Slip?"
         description={
           pendingDelete ? (
             <>
@@ -828,6 +1134,40 @@ export default function SalarySlipsPage() {
         }}
         onConfirm={() => {
           if (pendingDelete) void deleteSlip(pendingDelete);
+        }}
+        icon={<Trash2 className="size-5 text-white" aria-hidden />}
+      />
+
+      <ConfirmationDialog
+        open={Boolean(pendingHistoryDelete)}
+        title="Delete Effective Salary?"
+        description={
+          pendingHistoryDelete ? (
+            <>
+              Remove the effective salary period{" "}
+              <span className="text-ex-primary font-medium">
+                {formatDate(pendingHistoryDelete.effectiveFrom)} →{" "}
+                {formatDate(pendingHistoryDelete.effectiveTo)}
+              </span>{" "}
+              for{" "}
+              <span className="text-ex-primary font-medium">
+                {pendingHistoryDelete.employeeName ||
+                  `Employee #${pendingHistoryDelete.employeeSheetRow}`}
+              </span>
+              ? Generated salary slips for past months are not deleted.
+            </>
+          ) : (
+            ""
+          )
+        }
+        confirmText="Delete"
+        busy={deletingHistory}
+        busyText="Deleting…"
+        onCancel={() => {
+          if (!deletingHistory) setPendingHistoryDelete(null);
+        }}
+        onConfirm={() => {
+          if (pendingHistoryDelete) void deleteHistoryRecord(pendingHistoryDelete);
         }}
         icon={<Trash2 className="size-5 text-white" aria-hidden />}
       />

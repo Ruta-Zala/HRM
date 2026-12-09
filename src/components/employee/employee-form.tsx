@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { CheckCircle2, ExternalLink, FileText, Upload } from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -20,25 +21,36 @@ import {
   initialEmployeeForm,
   hidesEmploymentFields,
   IFSC_CODE_LENGTH,
-  maskAadhar,
-  maskPan,
   maxBirthDateForMinAge,
   sanitizePersonNameInput,
+  splitPersonName,
+  joinPersonName,
   sheetRowToForm,
   todayIsoDate,
   validateEmployeeForm,
+  validateRequiredDocuments,
   type EmployeeFieldErrors,
   type EmployeeFormState,
 } from "@/lib/employee";
 import { toUserFacingActionError, toUserFacingFetchError } from "@/lib/api/user-facing-error";
 import { readResponseJson } from "@/lib/api/read-response-json";
-import { POSITIONS, ROLES } from "@/app/consts/common";
+import { ROLES } from "@/app/consts/common";
 import { useAuth } from "@/contexts/auth-provider";
 import { useNotifications } from "@/contexts/notifications-provider";
 import { canManageEmployees } from "@/lib/auth/roles";
 import { joinSkillsValue, parseSkillsValue } from "@/app/consts/tech-skills";
+import {
+  ADD_NEW_POSITION_VALUE,
+  DEFAULT_POSITION_OPTIONS,
+  ensurePositionInOptions,
+  type PositionOption,
+} from "@/lib/employee/positions";
 import { Select } from "../ui/select";
-import { resolveProfileImageSrc } from "@/lib/employee/documents";
+import {
+  getDocumentDisplayName,
+  getDocumentHref,
+  resolveProfileImageSrc,
+} from "@/lib/employee/documents";
 import { type DocumentField, FileUploaderField } from "../ui/file-uploader";
 import { IndianPhoneInput } from "../ui/indian-phone-input";
 import { SkillsChipsInput } from "../ui/skills-chips-input";
@@ -52,6 +64,7 @@ function FormField({
   className,
   error,
   optional,
+  required,
 }: {
   label: string;
   id: string;
@@ -59,11 +72,17 @@ function FormField({
   className?: string;
   error?: string;
   optional?: boolean;
+  required?: boolean;
 }) {
   return (
     <div className={className ?? "space-y-2"}>
       <Label htmlFor={id}>
         {label}
+        {required ? (
+          <span className="ml-0.5 text-red-600 dark:text-red-400" aria-hidden="true">
+            *
+          </span>
+        ) : null}
         {optional ? <span className="text-ex-muted font-normal"> (optional)</span> : null}
       </Label>
       {children}
@@ -96,7 +115,7 @@ export function EmployeeForm({
   const { pushToast } = useNotifications();
   const canManage = user ? canManageEmployees(user.role) : false;
   const canEditRole = user?.role === ROLES.HR_MANAGER || user?.role === ROLES.SUPER_ADMIN;
-  const canEditLastIncrement = user?.role !== ROLES.EMPLOYEE;
+  const canEditLastIncrement = user?.role !== ROLES.EMPLOYEE && user?.role !== ROLES.INTERN;
   const isEdit = mode === "edit";
 
   const [form, setForm] = useState<EmployeeFormState>(initialEmployeeForm);
@@ -104,11 +123,22 @@ export function EmployeeForm({
   const [skillSuggestions, setSkillSuggestions] = useState<string[]>([]);
   const [skillsLoading, setSkillsLoading] = useState(true);
   const [skillsError, setSkillsError] = useState<string | null>(null);
+  const [positionOptions, setPositionOptions] =
+    useState<PositionOption[]>(DEFAULT_POSITION_OPTIONS);
+  const [positionsLoading, setPositionsLoading] = useState(true);
+  const [newPositionLabel, setNewPositionLabel] = useState("");
+  const [addingPosition, setAddingPosition] = useState(false);
+  const [showAddPosition, setShowAddPosition] = useState(false);
   const [loading, setLoading] = useState(isEdit);
   const [headersLoading, setHeadersLoading] = useState(!isEdit);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [documentFiles, setDocumentFiles] = useState<Partial<Record<DocumentField, File>>>({});
+  const [existingDocuments, setExistingDocuments] = useState<{
+    pancard: string;
+    aadharCard: string;
+    marksheet: string;
+  }>({ pancard: "", aadharCard: "", marksheet: "" });
   const [profileImagePreview, setProfileImagePreview] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<EmployeeFieldErrors>({});
 
@@ -119,6 +149,7 @@ export function EmployeeForm({
     position: form.position,
     role: form.role,
   });
+  const { firstName, lastName } = useMemo(() => splitPersonName(form.name), [form.name]);
 
   useEffect(() => {
     return () => {
@@ -127,6 +158,20 @@ export function EmployeeForm({
       }
     };
   }, [profileImagePreview]);
+
+  const updateNamePart = (part: "first" | "last", raw: string) => {
+    const value = sanitizePersonNameInput(raw);
+    const nextFirst = part === "first" ? value : firstName;
+    const nextLast = part === "last" ? value : lastName;
+
+    setForm((prev) => ({ ...prev, name: joinPersonName(nextFirst, nextLast) }));
+    setFieldErrors((prev) => {
+      if (!prev.name) return prev;
+      const next = { ...prev };
+      delete next.name;
+      return next;
+    });
+  };
 
   const clearProfileImagePreview = () => {
     setProfileImagePreview((prev) => {
@@ -152,13 +197,19 @@ export function EmployeeForm({
           if (cancelled) return;
 
           if (!result.success) {
-            setError(toUserFacingFetchError(result.message || "Employee not found"));
+            setError(toUserFacingFetchError(result.message || "Employee Not Found"));
             return;
           }
 
           const headers = (result.headers as string[]) ?? [];
           setSheetHeaders(headers);
-          setForm(sheetRowToForm(headers, (result.row as string[]) ?? []));
+          const loadedForm = sheetRowToForm(headers, (result.row as string[]) ?? []);
+          setForm(loadedForm);
+          setExistingDocuments({
+            pancard: loadedForm.pancard,
+            aadharCard: loadedForm.aadharCard,
+            marksheet: loadedForm.marksheet,
+          });
           return;
         }
 
@@ -172,13 +223,19 @@ export function EmployeeForm({
           if (cancelled) return;
 
           if (!result.success) {
-            setError(toUserFacingFetchError(result.message || "Employee not found"));
+            setError(toUserFacingFetchError(result.message || "Employee Not Found"));
             return;
           }
 
           const headers = (result.headers as string[]) ?? [];
           setSheetHeaders(headers);
-          setForm(sheetRowToForm(headers, (result.row as string[]) ?? []));
+          const loadedForm = sheetRowToForm(headers, (result.row as string[]) ?? []);
+          setForm(loadedForm);
+          setExistingDocuments({
+            pancard: loadedForm.pancard,
+            aadharCard: loadedForm.aadharCard,
+            marksheet: loadedForm.marksheet,
+          });
           return;
         }
 
@@ -241,12 +298,12 @@ export function EmployeeForm({
         if (result.success) {
           setSkillSuggestions(Array.isArray(result.skills) ? result.skills : []);
         } else {
-          setSkillsError(result.message || "Failed to load skill suggestions");
+          setSkillsError(result.message || "Failed to Load Skill Suggestions");
           setSkillSuggestions([]);
         }
       } catch {
         if (!cancelled) {
-          setSkillsError("Failed to load skill suggestions");
+          setSkillsError("Failed to Load Skill Suggestions");
           setSkillSuggestions([]);
         }
       } finally {
@@ -260,6 +317,108 @@ export function EmployeeForm({
       cancelled = true;
     };
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    void (async () => {
+      try {
+        setPositionsLoading(true);
+        const response = await fetch("/api/employee/positions", {
+          credentials: "include",
+          cache: "no-store",
+        });
+        const result = await readResponseJson<{
+          success?: boolean;
+          positions?: PositionOption[];
+          message?: string;
+        }>(response, "fetch");
+
+        if (cancelled) return;
+
+        if (result.success && Array.isArray(result.positions) && result.positions.length > 0) {
+          setPositionOptions(result.positions);
+        } else {
+          setPositionOptions(DEFAULT_POSITION_OPTIONS);
+        }
+      } catch {
+        if (!cancelled) {
+          setPositionOptions(DEFAULT_POSITION_OPTIONS);
+        }
+      } finally {
+        if (!cancelled) {
+          setPositionsLoading(false);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const visiblePositionOptions = useMemo(
+    () => ensurePositionInOptions(positionOptions, form.position),
+    [positionOptions, form.position],
+  );
+
+  const addCustomPosition = async () => {
+    const label = newPositionLabel.trim();
+    if (!label || addingPosition) return;
+
+    setAddingPosition(true);
+    try {
+      const response = await fetch("/api/employee/positions", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ label }),
+      });
+      const result = await readResponseJson<{
+        success?: boolean;
+        message?: string;
+        position?: PositionOption;
+        positions?: PositionOption[];
+        added?: boolean;
+      }>(response, "action");
+
+      if (!result.success || !result.position) {
+        throw new Error(result.message ?? "Failed to add position");
+      }
+
+      if (Array.isArray(result.positions) && result.positions.length > 0) {
+        setPositionOptions(result.positions);
+      } else {
+        setPositionOptions((prev) => ensurePositionInOptions(prev, result.position!.value));
+      }
+
+      setForm((prev) => ({ ...prev, position: result.position!.value }));
+      setFieldErrors((prev) => {
+        if (!prev.position) return prev;
+        const next = { ...prev };
+        delete next.position;
+        return next;
+      });
+      setNewPositionLabel("");
+      setShowAddPosition(false);
+      pushToast({
+        title: result.added === false ? "Position Already Exists" : "Position Added",
+        body:
+          result.added === false
+            ? `"${result.position.label}" is already in the list.`
+            : `"${result.position.label}" is now available for everyone.`,
+        variant: result.added === false ? "default" : "success",
+      });
+    } catch (err) {
+      pushToast({
+        title: "Could Not Add Position",
+        body: toUserFacingActionError(err),
+        variant: "error",
+      });
+    } finally {
+      setAddingPosition(false);
+    }
+  };
 
   const update =
     (field: keyof EmployeeFormState) =>
@@ -351,6 +510,12 @@ export function EmployeeForm({
 
     setDocumentFiles((prev) => ({ ...prev, [field]: file }));
     setForm((prev) => ({ ...prev, [field]: file.name }));
+    setFieldErrors((prev) => {
+      if (!prev[field]) return prev;
+      const next = { ...prev };
+      delete next[field];
+      return next;
+    });
 
     if (field === "profileImage") {
       setProfileImagePreview((prev) => {
@@ -362,7 +527,7 @@ export function EmployeeForm({
 
   const saveEmployee = async (formData: EmployeeFormState) => {
     if (!sheetHeaders.length) {
-      setError("Sheet columns are not loaded yet.");
+      setError("Sheet Columns are not Loaded Yet.");
       return;
     }
 
@@ -437,7 +602,7 @@ export function EmployeeForm({
       }
       setError(
         toUserFacingActionError(
-          result.message || (isEdit ? "Failed to update employee" : "Failed to add employee"),
+          result.message || (isEdit ? "Failed to Update Employee" : "Failed to Add Employee"),
         ),
       );
     } catch (error) {
@@ -450,7 +615,16 @@ export function EmployeeForm({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
-    const errors = validateEmployeeForm(form);
+    const errors = isEdit
+      ? validateEmployeeForm(form)
+      : {
+          ...validateEmployeeForm(form, {
+            requireBankDetails: true,
+            requireCredentials: true,
+            requireWorkEmail: true,
+          }),
+          ...validateRequiredDocuments(documentFiles),
+        };
     setFieldErrors(errors);
 
     if (Object.keys(errors).length > 0) {
@@ -474,19 +648,37 @@ export function EmployeeForm({
               <CardTitle>Employee Details</CardTitle>
             </CardHeader>
             <CardContent className="grid gap-4 sm:grid-cols-2">
-              <FormField label="Name" id="name" error={fieldErrors.name}>
+              <FormField
+                label="First Name"
+                required
+                id="firstName"
+                error={fieldErrors.name && !firstName.trim() ? fieldErrors.name : undefined}
+              >
                 <Input
-                  id="name"
-                  value={form.name}
-                  onChange={update("name")}
-                  placeholder="Full Name"
+                  id="firstName"
+                  value={firstName}
+                  onChange={(e) => updateNamePart("first", e.target.value)}
                   required
-                  aria-invalid={Boolean(fieldErrors.name)}
+                  aria-invalid={Boolean(fieldErrors.name && !firstName.trim())}
                 />
-                <p className="text-ex-muted text-xs">Full name with first and last name.</p>
               </FormField>
 
-              <FormField label="Role" id="role" error={fieldErrors.role}>
+              <FormField
+                label="Last Name"
+                required
+                id="lastName"
+                error={fieldErrors.name && firstName.trim() ? fieldErrors.name : undefined}
+              >
+                <Input
+                  id="lastName"
+                  value={lastName}
+                  onChange={(e) => updateNamePart("last", e.target.value)}
+                  required
+                  aria-invalid={Boolean(fieldErrors.name && firstName.trim())}
+                />
+              </FormField>
+
+              <FormField label="Role" required id="role" error={fieldErrors.role}>
                 <Select
                   id="role"
                   value={form.role}
@@ -499,11 +691,28 @@ export function EmployeeForm({
                   <option value={ROLES.SUPER_ADMIN}>Super Administrator</option>
                   <option value={ROLES.HR_MANAGER}>HR Manager</option>
                   <option value={ROLES.EMPLOYEE}>Employee</option>
+                  <option value={ROLES.INTERN}>Intern</option>
                 </Select>
               </FormField>
 
+              <FormField
+                label="Birthday date"
+                required
+                id="birthdayDate"
+                error={fieldErrors.birthdayDate}
+              >
+                <DateInput
+                  id="birthdayDate"
+                  value={form.birthdayDate}
+                  onChange={(birthdayDate) => updateField("birthdayDate", birthdayDate)}
+                  maxDate={maxBirthDate}
+                  required
+                  aria-invalid={Boolean(fieldErrors.birthdayDate)}
+                />
+              </FormField>
+
               <div className="space-y-2 sm:col-span-2">
-                <FormField label="Address" id="address" error={fieldErrors.address}>
+                <FormField label="Address" required id="address" error={fieldErrors.address}>
                   <Textarea
                     id="address"
                     value={form.address}
@@ -516,18 +725,7 @@ export function EmployeeForm({
                 </FormField>
               </div>
 
-              <FormField label="Birthday date" id="birthdayDate" error={fieldErrors.birthdayDate}>
-                <DateInput
-                  id="birthdayDate"
-                  value={form.birthdayDate}
-                  onChange={(birthdayDate) => updateField("birthdayDate", birthdayDate)}
-                  maxDate={maxBirthDate}
-                  required
-                  aria-invalid={Boolean(fieldErrors.birthdayDate)}
-                />
-              </FormField>
-
-              <FormField label="PAN number" id="panNumber" error={fieldErrors.panNumber} optional>
+              <FormField label="PAN number" required id="panNumber" error={fieldErrors.panNumber}>
                 <Input
                   id="panNumber"
                   value={form.panNumber}
@@ -535,18 +733,16 @@ export function EmployeeForm({
                   placeholder="AAAAA9999A"
                   autoComplete="off"
                   maxLength={10}
+                  required
                   aria-invalid={Boolean(fieldErrors.panNumber)}
                 />
-                {form.panNumber ? (
-                  <p className="text-ex-muted text-xs">Displayed as {maskPan(form.panNumber)}</p>
-                ) : null}
               </FormField>
 
               <FormField
                 label="Aadhaar number"
+                required
                 id="aadharNumber"
                 error={fieldErrors.aadharNumber}
-                optional
               >
                 <Input
                   id="aadharNumber"
@@ -556,20 +752,16 @@ export function EmployeeForm({
                   inputMode="numeric"
                   autoComplete="off"
                   maxLength={12}
+                  required
                   aria-invalid={Boolean(fieldErrors.aadharNumber)}
                 />
-                {form.aadharNumber ? (
-                  <p className="text-ex-muted text-xs">
-                    Displayed as {maskAadhar(form.aadharNumber)}
-                  </p>
-                ) : null}
               </FormField>
 
               <FormField
-                label="Bank account number"
+                label="Bank Account Number"
                 id="bankAccountNumber"
                 error={fieldErrors.bankAccountNumber}
-                optional
+                required={!isEdit}
               >
                 <Input
                   id="bankAccountNumber"
@@ -583,7 +775,12 @@ export function EmployeeForm({
                 />
               </FormField>
 
-              <FormField label="IFSC code" id="ifscCode" error={fieldErrors.ifscCode} optional>
+              <FormField
+                label="IFSC code"
+                id="ifscCode"
+                error={fieldErrors.ifscCode}
+                required={!isEdit}
+              >
                 <Input
                   id="ifscCode"
                   value={form.ifscCode}
@@ -597,47 +794,112 @@ export function EmployeeForm({
             </CardContent>
           </Card>
 
-          {!isEdit ? (
-            <Card>
-              <CardHeader>
-                <CardTitle>Documents</CardTitle>
-              </CardHeader>
-              <CardContent className="grid gap-4 sm:grid-cols-2">
-                <FormField label="PAN card (upload)" id="pancard">
-                  <FileUploaderField
-                    id="pancard"
-                    fileName={form.pancard}
-                    onChange={handleFile("pancard")}
-                  />
-                </FormField>
+          <Card>
+            <CardHeader>
+              <CardTitle>Documents</CardTitle>
+              <p className="text-ex-muted text-sm">
+                View your uploaded documents or select a replacement. Existing files remain
+                unchanged until you save your changes.
+              </p>
+            </CardHeader>
+            <CardContent className="grid gap-4 sm:grid-cols-2">
+              {(
+                [
+                  { field: "pancard", label: "PAN Card" },
+                  { field: "aadharCard", label: "Aadhaar Card" },
+                  { field: "marksheet", label: "Marksheet" },
+                ] as const
+              ).map(({ field, label }) => {
+                const selectedFile = documentFiles[field];
+                const existingValue = existingDocuments[field] || (!isEdit ? form[field] : "");
+                const existingName = getDocumentDisplayName(field, existingValue);
+                const existingHref = getDocumentHref(existingValue);
+                const selectedName = selectedFile?.name;
 
-                <FormField label="Aadhaar card (upload)" id="aadharCard">
-                  <FileUploaderField
-                    id="aadharCard"
-                    fileName={form.aadharCard}
-                    onChange={handleFile("aadharCard")}
-                  />
-                </FormField>
+                return (
+                  <div key={field} className="border-ex-border space-y-3 rounded-lg border p-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <Label htmlFor={`document-${field}`}>{label}</Label>
+                      {selectedFile ? (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-1 text-xs font-medium text-amber-800 dark:bg-amber-950 dark:text-amber-300">
+                          Replacement selected
+                        </span>
+                      ) : existingValue ? (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-1 text-xs font-medium text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
+                          <CheckCircle2 className="size-3.5" aria-hidden />
+                          Uploaded
+                        </span>
+                      ) : (
+                        <span className="text-ex-muted text-xs">Not uploaded</span>
+                      )}
+                    </div>
 
-                <FormField label="Marksheet" id="marksheet">
-                  <FileUploaderField
-                    id="marksheet"
-                    fileName={form.marksheet}
-                    onChange={handleFile("marksheet")}
-                  />
-                </FormField>
-              </CardContent>
-            </Card>
-          ) : null}
+                    {selectedFile ? (
+                      <div className="flex min-w-0 items-center gap-2 text-sm">
+                        <FileText className="text-ex-muted size-4 shrink-0" aria-hidden />
+                        <span className="truncate" title={selectedName}>
+                          {selectedName}
+                        </span>
+                      </div>
+                    ) : existingValue ? (
+                      <div className="flex min-w-0 items-center gap-2 text-sm">
+                        <FileText className="text-ex-muted size-4 shrink-0" aria-hidden />
+                        <span className="truncate" title={existingName}>
+                          {existingName || label}
+                        </span>
+                      </div>
+                    ) : (
+                      <p className="text-ex-muted text-sm">No document uploaded yet.</p>
+                    )}
+
+                    {selectedFile ? (
+                      <p className="text-ex-muted text-xs">
+                        Select <strong>Save Changes</strong> below to upload this replacement.
+                      </p>
+                    ) : null}
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      {!selectedFile && existingHref ? (
+                        <a
+                          href={existingHref}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-ex-secondary hover:bg-ex-surface inline-flex h-8 items-center gap-1 rounded-md px-2 text-sm font-medium hover:underline"
+                        >
+                          <ExternalLink className="size-3.5" aria-hidden />
+                          View
+                        </a>
+                      ) : null}
+                      <Input
+                        id={`document-${field}`}
+                        type="file"
+                        accept=".pdf,.jpg,.jpeg,.png"
+                        onChange={handleFile(field)}
+                        className="sr-only"
+                      />
+                      <Label
+                        htmlFor={`document-${field}`}
+                        className="border-ex-border bg-ex-bg hover:bg-ex-surface inline-flex h-8 cursor-pointer items-center gap-1 rounded-md border px-3 text-sm font-medium transition-colors"
+                      >
+                        <Upload className="size-3.5" aria-hidden />
+                        {existingValue || selectedFile ? "Replace" : "Upload"}
+                      </Label>
+                    </div>
+                  </div>
+                );
+              })}
+            </CardContent>
+          </Card>
 
           <Card>
             <CardHeader>
-              <CardTitle>Parent / Guardian Information</CardTitle>
+              <CardTitle>Emergency Contact</CardTitle>
             </CardHeader>
             <CardContent>
               <div className="mb-4 grid gap-4 sm:grid-cols-2">
                 <FormField
-                  label="Parent / Guardian Name"
+                  label="Contact Name"
+                  required
                   id="parentName"
                   error={fieldErrors.parentName}
                 >
@@ -645,13 +907,13 @@ export function EmployeeForm({
                     id="parentName"
                     value={form.parentName}
                     onChange={update("parentName")}
-                    placeholder="Full Name"
                     required
                     aria-invalid={Boolean(fieldErrors.parentName)}
                   />
                 </FormField>
                 <FormField
-                  label="Parent / Guardian Contact"
+                  label="Contact Number"
+                  required
                   id="parentContact"
                   error={fieldErrors.parentContact}
                 >
@@ -659,13 +921,17 @@ export function EmployeeForm({
                     id="parentContact"
                     value={form.parentContact}
                     onChange={(value) => updateField("parentContact", value)}
-                    placeholder="Enter Number"
                     required
                     aria-invalid={Boolean(fieldErrors.parentContact)}
                   />
                 </FormField>
               </div>
-              <FormField label="Relationship" id="parentDetails" error={fieldErrors.parentDetails}>
+              <FormField
+                label="Relationship"
+                required
+                id="parentDetails"
+                error={fieldErrors.parentDetails}
+              >
                 <Select
                   id="parentDetails"
                   value={
@@ -725,55 +991,66 @@ export function EmployeeForm({
                 </div>
 
                 <div className="space-y-2">
-                  <FormField label="Postion" id="position" error={fieldErrors.position}>
+                  <FormField label="Position" required id="position" error={fieldErrors.position}>
                     <Select
                       id="position"
-                      value={form.position}
-                      onChange={update("position")}
-                      required
+                      value={showAddPosition ? ADD_NEW_POSITION_VALUE : form.position}
+                      onChange={(e) => {
+                        const value = e.target.value;
+                        if (value === ADD_NEW_POSITION_VALUE) {
+                          setShowAddPosition(true);
+                          setNewPositionLabel("");
+                          return;
+                        }
+                        setShowAddPosition(false);
+                        setNewPositionLabel("");
+                        update("position")(e);
+                      }}
+                      required={!showAddPosition}
+                      disabled={positionsLoading || submitting}
                       aria-invalid={Boolean(fieldErrors.position)}
                     >
-                      <option value="">Select</option>
-                      {[
-                        { value: POSITIONS.TRAINEE, label: "Trainee" },
-                        {
-                          value: POSITIONS.AI_ML_LLM_TRAINEE,
-                          label: "AI/ML & LLM Trainee",
-                        },
-                        { value: POSITIONS.FRONTEND_DEVELOPER, label: "Frontend Developer" },
-                        {
-                          value: POSITIONS.SENIOR_FRONTEND_DEVELOPER,
-                          label: "Senior Frontend Developer",
-                        },
-                        { value: POSITIONS.BACKEND_DEVELOPER, label: "Backend Developer" },
-                        {
-                          value: POSITIONS.SENIOR_BACKEND_DEVELOPER,
-                          label: "Senior Backend Developer",
-                        },
-                        { value: POSITIONS.FULLSTACK_DEVELOPER, label: "Fullstack Developer" },
-                        {
-                          value: POSITIONS.SENIOR_FULLSTACK_DEVELOPER,
-                          label: "Senior Fullstack Developer",
-                        },
-                        {
-                          value: POSITIONS.AI_ML_LLM_DEVELOPER,
-                          label: "AI/ML & LLM Developer",
-                        },
-                        { value: POSITIONS.HR_MANAGER, label: "HR Manager" },
-                        { value: POSITIONS.TEAM_LEAD, label: "Team Lead" },
-                        { value: POSITIONS.CEO, label: "CEO" },
-                        { value: POSITIONS.OTHER, label: "Other" },
-                      ].map((position) => (
+                      <option value="">{positionsLoading ? "Loading positions…" : "Select"}</option>
+                      {visiblePositionOptions.map((position) => (
                         <option key={position.value} value={position.value}>
                           {position.label}
                         </option>
                       ))}
+                      {canManage ? (
+                        <option value={ADD_NEW_POSITION_VALUE}>Add new position</option>
+                      ) : null}
                     </Select>
                   </FormField>
+                  {canManage && showAddPosition ? (
+                    <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                      <Input
+                        value={newPositionLabel}
+                        onChange={(e) => setNewPositionLabel(e.target.value)}
+                        placeholder="Enter new position name"
+                        disabled={addingPosition || submitting}
+                        autoFocus
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            void addCustomPosition();
+                          }
+                        }}
+                      />
+                      <Button
+                        type="button"
+                        variant="outline"
+                        disabled={addingPosition || submitting || !newPositionLabel.trim()}
+                        onClick={() => void addCustomPosition()}
+                        className="shrink-0"
+                      >
+                        {addingPosition ? "Adding…" : "Add Position"}
+                      </Button>
+                    </div>
+                  ) : null}
                 </div>
 
                 <div className="space-y-2">
-                  <FormField label="Email" id="email" error={fieldErrors.email}>
+                  <FormField label="Email" required id="email" error={fieldErrors.email}>
                     <Input
                       id="email"
                       type="email"
@@ -788,7 +1065,27 @@ export function EmployeeForm({
 
                 <div className="space-y-2">
                   <FormField
+                    label="Work Email"
+                    id="workEmail"
+                    error={fieldErrors.workEmail}
+                    required={!isEdit}
+                  >
+                    <Input
+                      id="workEmail"
+                      type="email"
+                      value={form.workEmail}
+                      onChange={update("workEmail")}
+                      placeholder="firstname.lastname@exhibytesolution.com"
+                      autoComplete="off"
+                      aria-invalid={Boolean(fieldErrors.workEmail)}
+                    />
+                  </FormField>
+                </div>
+
+                <div className="space-y-2">
+                  <FormField
                     label="Contact number"
+                    required
                     id="contactNumber"
                     error={fieldErrors.contactNumber}
                   >
@@ -804,44 +1101,66 @@ export function EmployeeForm({
                 </div>
 
                 <div className="space-y-2">
-                  <FormField label="Username" id="username">
+                  <FormField
+                    label="Username"
+                    id="username"
+                    error={fieldErrors.username}
+                    required={!isEdit}
+                  >
                     <Input
                       id="username"
                       value={form.username}
                       onChange={update("username")}
-                      placeholder="Optional — defaults to email before @"
+                      placeholder="Enter username"
                       autoComplete="off"
+                      aria-invalid={Boolean(fieldErrors.username)}
                     />
-                    <p className="text-ex-muted text-xs">
-                      Leave blank to use the part of the email before @.
-                    </p>
                   </FormField>
                 </div>
 
                 <div className="space-y-2">
-                  <FormField label="Password" id="password" error={fieldErrors.password}>
+                  <FormField
+                    label="Password"
+                    id="password"
+                    error={fieldErrors.password}
+                    required={!isEdit}
+                  >
                     <PasswordInput
                       id="password"
                       value={form.password}
                       onChange={update("password")}
                       placeholder={
-                        isEdit
-                          ? "Leave blank to keep current password"
-                          : "Leave blank to auto-generate (stored encrypted)"
+                        isEdit ? "Leave blank to keep current password" : "Enter password"
                       }
                       autoComplete="new-password"
                       aria-invalid={Boolean(fieldErrors.password)}
                     />
                     <p className="text-ex-muted text-xs">
                       {isEdit
-                        ? "If set, must be 8+ characters with uppercase, number, and special character (@, !, etc.). Leave blank to keep current password."
-                        : "Leave blank to auto-generate. If entered: 8+ characters with one uppercase letter, one number, and one special character (@, !, etc.). Stored encrypted."}
+                        ? "If set, must be 8+ characters with uppercase, number, and special character (@, !, etc.)."
+                        : "8+ characters with one uppercase letter, one number, and one special character (@, !, etc.). Stored encrypted."}
                     </p>
                   </FormField>
                 </div>
 
                 {!hideEmploymentFields ? (
                   <>
+                    {canManage ? (
+                      <div className="space-y-2">
+                        <FormField label="Salary (monthly)" id="salary" error={fieldErrors.salary}>
+                          <Input
+                            id="salary"
+                            type="text"
+                            inputMode="decimal"
+                            value={form.salary}
+                            onChange={update("salary")}
+                            autoComplete="off"
+                            aria-invalid={Boolean(fieldErrors.salary)}
+                          />
+                        </FormField>
+                      </div>
+                    ) : null}
+
                     <div className="space-y-2">
                       <FormField label="Experience" id="experience" error={fieldErrors.experience}>
                         <Input
@@ -860,7 +1179,8 @@ export function EmployeeForm({
 
                     <div className="space-y-2">
                       <FormField
-                        label="Joining date"
+                        label="Joining Date"
+                        required
                         id="joiningDate"
                         error={fieldErrors.joiningDate}
                       >
@@ -877,7 +1197,7 @@ export function EmployeeForm({
 
                     <div className="space-y-2">
                       <FormField
-                        label="Last increment date"
+                        label="Last Increment Date"
                         id="lastIncrementDate"
                         error={fieldErrors.lastIncrementDate}
                       >
@@ -893,27 +1213,6 @@ export function EmployeeForm({
                         />
                       </FormField>
                     </div>
-
-                    {canManage ? (
-                      <div className="space-y-2 sm:col-span-2">
-                        <FormField label="Salary (monthly)" id="salary" error={fieldErrors.salary}>
-                          <Input
-                            id="salary"
-                            type="text"
-                            inputMode="decimal"
-                            value={form.salary}
-                            onChange={update("salary")}
-                            placeholder="e.g. 50000 or 5,00,000"
-                            autoComplete="off"
-                            aria-invalid={Boolean(fieldErrors.salary)}
-                          />
-                          <p className="text-ex-muted text-xs">
-                            Positive amount only. Visible to HR and super admin — stored in the
-                            employee sheet.
-                          </p>
-                        </FormField>
-                      </div>
-                    ) : null}
                   </>
                 ) : null}
               </div>
@@ -926,7 +1225,7 @@ export function EmployeeForm({
                 <CardTitle>Skills</CardTitle>
               </CardHeader>
               <CardContent>
-                <FormField label="Tech skills" id="skills">
+                <FormField label="Tech Skills" id="skills">
                   <SkillsChipsInput
                     id="skills"
                     value={parseSkillsValue(form.skills)}
@@ -939,9 +1238,7 @@ export function EmployeeForm({
                   <p className="text-ex-muted text-xs">
                     {skillsError
                       ? skillsError
-                      : skillsLoading
-                        ? "Loading skill suggestions…"
-                        : "Enter a skill and click Add to create a chip. Click any chip to select it."}
+                      : "Enter a skill and click Add to create a tag. Click any tag to select it."}
                   </p>
                 </FormField>
               </CardContent>
@@ -952,7 +1249,7 @@ export function EmployeeForm({
 
       <div className="flex flex-wrap justify-end gap-2">
         <Button type="submit" disabled={submitting || headersLoading || !sheetHeaders.length}>
-          {submitting ? "Saving…" : isEdit ? "Save changes" : "Add employee"}
+          {submitting ? "Saving…" : isEdit ? "Save Changes" : "Add Employee"}
         </Button>
 
         {onCancel ? (

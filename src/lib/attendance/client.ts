@@ -30,8 +30,15 @@ export type TodayAttendance = {
   leavePunchBlockMessage?: string;
 };
 
+/** Special `selectedSheetRow` value meaning "show every employee" (HR / Super Admin only). */
+export const ALL_EMPLOYEES_SHEET_ROW = -1;
+
 export type AttendanceHistoryRow = {
   id: string;
+  /** Only set when viewing "All Employees". */
+  employeeName?: string;
+  employeeId?: string;
+  employeeSheetRow?: number;
   date: string;
   workMode?: string;
   punchIn: string;
@@ -76,11 +83,12 @@ export type OvertimeRequestDto = {
   date: string;
   overtime: string;
   comment: string;
-  status: "Pending" | "Approved" | "Rejected";
+  status: "Pending" | "Approved" | "Rejected" | "Cancelled";
   remarks: string;
   reviewedBy: string;
   reviewedDate: string;
   createdAt: string;
+  requestedByRole?: string;
 };
 
 function mapTodayRecord(record: Record<string, unknown>, fallbackDate?: string): TodayAttendance {
@@ -209,6 +217,25 @@ export async function fetchAttendanceHistory(
   }>(res, "fetch");
   assertApiSuccess(data, "fetch");
   return data.records ?? [];
+}
+
+/** HR / Super Admin: one month of attendance for every employee. */
+export async function fetchAllAttendanceHistory(
+  year: number,
+  month: number,
+): Promise<{ rows: AttendanceHistoryRow[]; skippedEmployees: number }> {
+  const res = await fetch(
+    `/api/attendance?${attendanceSearchParams({ scope: "all", year: String(year), month: String(month) })}`,
+    { credentials: "include" },
+  );
+  const data = await readResponseJson<{
+    success?: boolean;
+    message?: string;
+    records?: AttendanceHistoryRow[];
+    skippedEmployees?: number;
+  }>(res, "fetch");
+  assertApiSuccess(data, "fetch");
+  return { rows: data.records ?? [], skippedEmployees: data.skippedEmployees ?? 0 };
 }
 
 export async function submitCorrectionRequest(body: {
@@ -352,7 +379,7 @@ export async function saveHrAttendance(body: {
 
 export async function reviewOvertimeRequest(
   id: string,
-  status: "Approved" | "Rejected",
+  status: "Approved" | "Rejected" | "Cancelled",
   remarks?: string,
 ): Promise<void> {
   const res = await fetch("/api/attendance/overtime-requests", {

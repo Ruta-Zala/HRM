@@ -14,10 +14,9 @@ import {
   resolveAttendanceSpreadsheetIdForRow,
 } from "@/lib/attendance/employee";
 import { sheetRowToForm } from "@/lib/employee";
-import { listCompanyHolidays } from "@/lib/company-holidays/repository";
+import { listAllEmployeeRows } from "@/lib/employees/repository";
 import { listLeaveApplications } from "@/lib/attendance/leave-approvals";
 import { LEAVE_STATUS } from "@/lib/attendance/leave-status";
-import { EMPLOYEE_SHEET_RANGE, readSheet } from "@/lib/google/sheets";
 import { formatGoogleApiClientMessage } from "@/lib/google/drive-auth";
 import {
   aggregatePayroll,
@@ -58,10 +57,9 @@ export const GET = withActiveSession(async (req, user) => {
       return NextResponse.json({ success: false, message: "Invalid month" }, { status: 400 });
     }
 
-    const [employeeSheet, holidays, salaryHistory, advanceDeductions, overtimeRequests] =
+    const [employeeRecords, salaryHistory, advanceDeductions, overtimeRequests] =
       await Promise.all([
-        readSheet(EMPLOYEE_SHEET_RANGE),
-        listCompanyHolidays(year),
+        listAllEmployeeRows(),
         listSalaryHistoryRecords(),
         mapSalaryAdvanceDeductionsForPeriod(year, month),
         listOvertimeRequests({}).catch((error) => {
@@ -70,7 +68,7 @@ export const GET = withActiveSession(async (req, user) => {
         }),
       ]);
 
-    if (!employeeSheet.length) {
+    if (!employeeRecords.length) {
       return NextResponse.json({
         success: true,
         period: { year, month, workingDays: 0, scheduledDates: [] },
@@ -87,8 +85,7 @@ export const GET = withActiveSession(async (req, user) => {
       });
     }
 
-    const headers = employeeSheet[0] as string[];
-    const scheduledDates = listScheduledWorkingDates(year, month, holidays);
+    const scheduledDates = listScheduledWorkingDates(year, month);
     const workingDays = scheduledDates.length;
     const periodStart = `${year}-${String(month).padStart(2, "0")}-01`;
     const periodEnd = `${year}-${String(month).padStart(2, "0")}-${String(getDaysInMonth(year, month)).padStart(2, "0")}`;
@@ -105,9 +102,10 @@ export const GET = withActiveSession(async (req, user) => {
 
     const payableRows: ReturnType<typeof calculateEmployeePayroll>[] = [];
 
-    for (let i = 1; i < employeeSheet.length; i += 1) {
-      const sheetRow = i + 1;
-      const row = employeeSheet[i] ?? [];
+    for (const record of employeeRecords) {
+      const sheetRow = record.sheetRow;
+      const headers = record.headers;
+      const row = record.row;
       const form = sheetRowToForm(headers, row);
       if (!form.name.trim()) continue;
 
@@ -347,7 +345,6 @@ export const GET = withActiveSession(async (req, user) => {
         month,
         workingDays,
         scheduledDates,
-        leaveHolidaysExcluded: holidays.filter((h) => h.type === "leave").map((h) => h.date),
       },
       summary,
       deductions: {

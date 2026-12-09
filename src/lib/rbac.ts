@@ -7,7 +7,13 @@ import {
   roleCanPunchInOut,
 } from "@/lib/attendance/absence-gate";
 
-const { SUPER_ADMIN, HR_MANAGER, EMPLOYEE } = ROLES;
+const { SUPER_ADMIN, HR_MANAGER, EMPLOYEE, INTERN } = ROLES;
+
+/** Employee-like roles (standard staff + interns). */
+const STAFF = [EMPLOYEE, INTERN] as const;
+const EVERYONE = [SUPER_ADMIN, HR_MANAGER, ...STAFF] as const;
+const MANAGERS = [SUPER_ADMIN, HR_MANAGER] as const;
+const HR_AND_STAFF = [HR_MANAGER, ...STAFF] as const;
 
 export type NavChild = {
   label: string;
@@ -83,68 +89,74 @@ export function isNavGroupActive(pathname: string, item: NavItem): boolean {
 
 export const navStructure: NavItem[] = [
   {
-    label: "Overview",
+    label: "Dashboard",
     href: "/dashboard",
     icon: "LayoutDashboard",
-    roles: [SUPER_ADMIN, HR_MANAGER, EMPLOYEE],
+    roles: [...EVERYONE],
   },
   {
     label: "Employee",
     href: "/employee",
     icon: "Users",
-    roles: [SUPER_ADMIN, HR_MANAGER, EMPLOYEE],
+    roles: [...EVERYONE],
     children: [
+      {
+        label: "Punch In / Out",
+        href: "/employee/punch",
+        roles: [...HR_AND_STAFF],
+      },
       {
         label: "All Employees",
         href: "/employee",
-        roles: [SUPER_ADMIN, HR_MANAGER, EMPLOYEE],
-      },
-      {
-        label: "Boarding",
-        href: "/employee/onboarding",
-        roles: [SUPER_ADMIN, HR_MANAGER],
-      },
-      {
-        label: "Employee Profile",
-        href: "/employee/profile",
-        roles: [SUPER_ADMIN, HR_MANAGER, EMPLOYEE],
-      },
-      {
-        label: "Punch in / out",
-        href: "/employee/punch",
-        roles: [HR_MANAGER, EMPLOYEE],
-      },
-      {
-        label: "Overtime & Approvals",
-        href: "/employee/overtime",
-        roles: [SUPER_ADMIN, HR_MANAGER],
-      },
-      {
-        label: "Salary Slips",
-        href: "/employee/salary-slips",
-        roles: [SUPER_ADMIN, HR_MANAGER, EMPLOYEE],
+        roles: [...MANAGERS],
       },
       {
         label: "Payroll",
         href: "/employee/payroll",
-        roles: [SUPER_ADMIN, HR_MANAGER],
+        roles: [...MANAGERS],
       },
       {
         label: "Salary Advances",
         href: "/employee/salary-advances",
-        roles: [SUPER_ADMIN, HR_MANAGER],
+        roles: [...MANAGERS],
+      },
+      {
+        label: "Overtime & Approvals",
+        href: "/employee/overtime",
+        roles: [...MANAGERS],
+      },
+      {
+        label: "Attendance History",
+        href: "/employee/attendance",
+        roles: [...EVERYONE],
       },
       {
         label: "Expenses",
         href: "/employee/expenses",
-        roles: [SUPER_ADMIN, HR_MANAGER],
+        roles: [...MANAGERS],
+      },
+      {
+        label: "Salary Slips",
+        href: "/employee/salary-slips",
+        roles: [...EVERYONE],
+      },
+      {
+        label: "Performance",
+        href: "/employee/performance",
+        roles: [...MANAGERS],
+      },
+      {
+        label: "Boarding",
+        href: "/employee/onboarding",
+        roles: [...MANAGERS],
+      },
+      {
+        label: "System Specifications",
+        href: "/employee/system-specs",
+        roles: [...EVERYONE],
       },
       { label: "Complaints", href: "/employee/complaints", roles: [] },
-      {
-        label: "Attendance History",
-        href: "/employee/attendance",
-        roles: [SUPER_ADMIN, HR_MANAGER, EMPLOYEE],
-      },
+
       { label: "Leave & festivals", href: "/employee/leave-festival", roles: [] },
       { label: "Leave privacy", href: "/employee/privacy", roles: [] },
     ],
@@ -153,17 +165,17 @@ export const navStructure: NavItem[] = [
     label: "Documents",
     href: "/documents",
     icon: "FileText",
-    roles: [SUPER_ADMIN, HR_MANAGER],
+    roles: [...MANAGERS],
     children: [
       {
-        label: "Internship",
-        href: "/documents/internship",
-        roles: [SUPER_ADMIN, HR_MANAGER],
+        label: "Employees",
+        href: "/documents/employee",
+        roles: [...MANAGERS],
       },
       {
-        label: "Employee Documents",
-        href: "/documents/employee",
-        roles: [SUPER_ADMIN, HR_MANAGER],
+        label: "Interns",
+        href: "/documents/internship",
+        roles: [...MANAGERS],
       },
     ],
   },
@@ -171,53 +183,53 @@ export const navStructure: NavItem[] = [
     label: "Leave",
     href: "/leave",
     icon: "CalendarDays",
-    roles: [SUPER_ADMIN, HR_MANAGER, EMPLOYEE],
+    roles: [...EVERYONE],
     children: [
-      { roles: [HR_MANAGER, EMPLOYEE], label: "Leave Desk", href: "/leave" },
+      { roles: [...HR_AND_STAFF], label: "Leave Desk", href: "/leave" },
       {
-        roles: [SUPER_ADMIN, HR_MANAGER, EMPLOYEE],
+        roles: [...EVERYONE],
         label: "Company Holidays",
         href: "/leave/holidays",
       },
-      { roles: [SUPER_ADMIN, HR_MANAGER], label: "Approvals & Chain", href: "/leave/approvals" },
+      { roles: [...MANAGERS], label: "Approvals & Chain", href: "/leave/approvals" },
       { roles: [], label: "Early leave", href: "/leave/early-leave" },
       { roles: [], label: "Working vs on leave", href: "/leave/dashboard" },
     ],
   },
   {
-    label: "Notifications",
-    href: "/notifications",
-    icon: "Bell",
-    roles: [SUPER_ADMIN, HR_MANAGER, EMPLOYEE],
-    children: [
-      {
-        roles: [SUPER_ADMIN, HR_MANAGER, EMPLOYEE],
-        label: "Notifications Center",
-        href: "/notifications",
-      },
-      {
-        roles: [SUPER_ADMIN, HR_MANAGER],
-        label: "Notice / Announcement",
-        href: "/notifications/announcements",
-      },
-      { roles: [], label: "Automation rules", href: "/notifications/rules" },
-    ],
+    label: "Social",
+    href: "/notifications/announcements",
+    icon: "Megaphone",
+    roles: [...EVERYONE],
   },
-  {
-    label: "Complaints",
-    href: "/complaints",
-    icon: "MessageSquareWarning",
-    roles: [SUPER_ADMIN, HR_MANAGER, EMPLOYEE],
-  },
+  // {
+  //   label: "Notifications",
+  //   href: "/notifications",
+  //   icon: "Bell",
+  //   roles: [SUPER_ADMIN, HR_MANAGER],
+  //   children: [
+  //     {
+  //       roles: [SUPER_ADMIN, HR_MANAGER, EMPLOYEE],
+  //       label: "Notifications",
+  //       href: "/notifications",
+  //     },
+  //     {
+  //       roles: [SUPER_ADMIN, HR_MANAGER],
+  //       label: "Notice / Announcement",
+  //       href: "/notifications/announcements",
+  //     },
+  //     { roles: [], label: "Automation rules", href: "/notifications/rules" },
+  //   ],
+  // },
   {
     label: "Integrations",
     href: "/integrations",
     icon: "Plug",
-    roles: [SUPER_ADMIN, HR_MANAGER],
+    roles: [...MANAGERS],
     children: [
       { roles: [], label: "Overview", href: "/integrations" },
       {
-        roles: [SUPER_ADMIN, HR_MANAGER],
+        roles: [...MANAGERS],
         label: "Google Drive",
         href: "/integrations/google-drive",
       },
@@ -229,19 +241,20 @@ export const navStructure: NavItem[] = [
     label: "Access Control",
     href: "/settings/network",
     icon: "Shield",
-    roles: [SUPER_ADMIN, HR_MANAGER],
+    roles: [...MANAGERS],
     children: [
       {
-        roles: [SUPER_ADMIN, HR_MANAGER],
+        roles: [...MANAGERS],
         label: "LAN / Wi-Fi Restriction",
         href: "/settings/network",
       },
-      {
-        roles: [SUPER_ADMIN],
-        label: "Company Branding",
-        href: "/settings/branding",
-      },
     ],
+  },
+  {
+    label: "Help Desk",
+    href: "/complaints",
+    icon: "MessageSquareWarning",
+    roles: [...EVERYONE],
   },
 ];
 
@@ -259,10 +272,20 @@ export function filterNav(role: UserRole | null): NavItem[] {
 
   return navStructure
     .filter((item) => item.roles.includes(role))
-    .map((item) => ({
-      ...item,
-      children: filterNavChildren(item.children, role),
-    }))
+    .map((item) => {
+      const children = filterNavChildren(item.children, role);
+      // If the section index route is not allowed (e.g. employees can't open
+      // /employee), point the group link at the first visible child instead.
+      const href =
+        children?.length && !children.some((child) => child.href === item.href)
+          ? children[0]!.href
+          : item.href;
+      return {
+        ...item,
+        href,
+        children,
+      };
+    })
     .filter((item) => !item.children || item.children.length > 0);
 }
 
@@ -298,6 +321,8 @@ export function canAccessPath(role: UserRole, pathname: string): boolean {
     }
   }
 
-  if (pathname.startsWith("/integrations") && role === "employee") return false;
+  if (pathname.startsWith("/integrations") && (role === ROLES.EMPLOYEE || role === ROLES.INTERN)) {
+    return false;
+  }
   return true;
 }

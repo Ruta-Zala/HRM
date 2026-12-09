@@ -28,6 +28,7 @@ export const initialEmployeeForm = {
   profileImage: "",
   position: "",
   email: "",
+  workEmail: "",
   username: "",
   password: "",
   contactNumber: "",
@@ -61,9 +62,8 @@ export function formatParentRelationshipLabel(value: string): string {
 
 const POSITION_ACRONYMS = new Set(["hr", "ai", "ml", "llm", "ceo", "qa", "ui", "ux"]);
 
-/** Display label for stored position keys such as `hr_manager` → `HR Manager`. */
-export function formatEmployeePositionLabel(position: string): string {
-  const trimmed = String(position ?? "").trim();
+function formatKeyedLabel(value: string): string {
+  const trimmed = String(value ?? "").trim();
   if (!trimmed) return "";
   return trimmed
     .split(/[_\s]+/)
@@ -74,6 +74,16 @@ export function formatEmployeePositionLabel(position: string): string {
       return lower.charAt(0).toUpperCase() + lower.slice(1);
     })
     .join(" ");
+}
+
+/** Display label for stored position keys such as `hr_manager` → `HR Manager`. */
+export function formatEmployeePositionLabel(position: string): string {
+  return formatKeyedLabel(position);
+}
+
+/** Display label for stored role keys such as `hr` → `HR`. */
+export function formatEmployeeRoleLabel(role: string): string {
+  return formatKeyedLabel(role);
 }
 
 /** Maps normalized sheet header → form field key */
@@ -88,6 +98,11 @@ const SHEET_KEY_TO_FORM: Record<string, keyof EmployeeFormState> = {
   birthday_date: "birthdayDate",
   joining_date: "joiningDate",
   email: "email",
+  work_email: "workEmail",
+  work_mail: "workEmail",
+  office_email: "workEmail",
+  official_email: "workEmail",
+  company_email: "workEmail",
   username: "username",
   user_name: "username",
   login_username: "username",
@@ -177,6 +192,7 @@ export const REQUIRED_EMPLOYEE_FORM_HEADERS: ReadonlyArray<{
 }> = [
   { formKey: "bankAccountNumber", header: "Bank Account Number" },
   { formKey: "ifscCode", header: "IFSC Code" },
+  { formKey: "workEmail", header: "Work Email" },
 ];
 
 export function ensureRequiredEmployeeFormHeaders(headers: string[]): string[] {
@@ -236,6 +252,7 @@ export function sheetRowToForm(headers: string[], row: string[]): EmployeeFormSt
     salary: "",
     profileImage: "",
     email: "",
+    workEmail: "",
     username: "",
     password: "",
     contactNumber: "",

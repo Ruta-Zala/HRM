@@ -33,6 +33,7 @@ const PUBLIC_PATHS = [
   "/api/auth/network-access",
   "/api/integrations/google-drive/callback",
   "/api/cron/leave-reminders",
+  "/api/cron/warmup",
   // Vercel Cron (midnight IST) — auth is enforced inside the route.
   "/api/admin/sync-attendance-to-sheets",
   "/api/branding/public",
@@ -102,13 +103,23 @@ function redirectToNetworkBlocked(req: NextRequest) {
 
 /**
  * Cookie-based network gate (no Google Sheets in middleware).
- * Missing/stale cookie → /network-blocked to revalidate via Node API.
+ * Missing/stale cookie → pages go to /network-blocked to revalidate via Node API.
+ * API routes are not hard-blocked on stale cookies — handlers run assertNetworkAccess.
  */
 function enforceNetworkGate(req: NextRequest, role: UserRole): NextResponse | null {
   if (canManageEmployees(role)) return null;
 
   const decision = readNetworkGateDecision(req.cookies.get(NETWORK_GATE_COOKIE)?.value, req);
   if (decision === "allow") return null;
+
+  // Fetch/XHR cannot follow the page revalidation flow. Let APIs through so
+  // `withActiveSession` → `assertNetworkAccess` can evaluate the real IP and
+  // refresh the gate cookie. Treating "revalidate" as NETWORK_RESTRICTED here
+  // falsely blocked employees on office Wi‑Fi after the 2-minute cookie TTL.
+  if (req.nextUrl.pathname.startsWith("/api/")) {
+    return null;
+  }
+
   return redirectToNetworkBlocked(req);
 }
 
@@ -189,10 +200,8 @@ export async function middleware(req: NextRequest) {
 
   if (pathname === "/login") {
     if (user) {
-      const active = await fetchAccountActive(req);
-      if (!active) {
-        return NextResponse.redirect(new URL("/account-inactive", req.url));
-      }
+      // Trust the session cookie for redirect speed. /api/auth/me (and API guards)
+      // still verify active status and send inactive accounts to /account-inactive.
       const networkRedirect = enforceNetworkGate(req, user.role as UserRole);
       if (networkRedirect) return networkRedirect;
       if (gateRequired) {
@@ -214,36 +223,13 @@ export async function middleware(req: NextRequest) {
     return NextResponse.redirect(url);
   }
 
-  const active = await fetchAccountActive(req);
-  if (!active) {
-    if (pathname.startsWith("/api/")) {
-      return NextResponse.json(
-        {
-          success: false,
-          message: "You cannot access this route. Your account is deactivated.",
-          code: "ACCOUNT_INACTIVE",
-        },
-        { status: 403 },
-      );
-    }
-    const url = req.nextUrl.clone();
-    url.pathname = "/account-inactive";
-    return NextResponse.redirect(url);
-  }
+  // Do not await a live Sheets/Firebase status check here — that edge→Node hop
+  // was the main post-login delay before the dashboard HTML could start.
+  // Account activity is enforced by /api/auth/me and withActiveSession.
 
   if (!isNetworkGateAllowedPath(pathname)) {
     const networkRedirect = enforceNetworkGate(req, user.role as UserRole);
     if (networkRedirect) {
-      if (pathname.startsWith("/api/")) {
-        return NextResponse.json(
-          {
-            success: false,
-            message: "Access is limited to the office Wi‑Fi network.",
-            code: "NETWORK_RESTRICTED",
-          },
-          { status: 403 },
-        );
-      }
       return networkRedirect;
     }
   }

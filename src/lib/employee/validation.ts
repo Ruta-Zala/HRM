@@ -86,6 +86,22 @@ export function sanitizePersonNameInput(raw: string): string {
     .replace(/^[ .'-]+/, "");
 }
 
+/** Split a stored full name into first + remaining last parts for the form UI. */
+export function splitPersonName(fullName: string): { firstName: string; lastName: string } {
+  const parts = fullName.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return { firstName: "", lastName: "" };
+  if (parts.length === 1) return { firstName: parts[0]!, lastName: "" };
+  return { firstName: parts[0]!, lastName: parts.slice(1).join(" ") };
+}
+
+/** Combine first / last name inputs into the stored full-name field. */
+export function joinPersonName(firstName: string, lastName: string): string {
+  return [firstName, lastName]
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .join(" ");
+}
+
 function lettersOnly(word: string): string {
   return word.replace(/[^A-Za-z]/g, "").toLowerCase();
 }
@@ -172,7 +188,7 @@ export function addressError(value: string): string | null {
 export function parentDetailsError(value: string): string | null {
   const normalized = value.trim().toLowerCase();
   if (!normalized) {
-    return "Please select a parent / guardian relationship.";
+    return "Please select a relationship.";
   }
   if (!(PARENT_RELATIONSHIP_OPTIONS as readonly string[]).includes(normalized)) {
     return "Please select a valid relationship.";
@@ -351,6 +367,35 @@ export function emailError(value: string): string | null {
   return null;
 }
 
+/** Company mail domain. Change this one constant if the domain ever changes. */
+export const WORK_EMAIL_DOMAIN = "exhibytesolution.com";
+
+/** firstname.lastname — letters/digits in dot-separated parts, at least one dot. */
+const WORK_EMAIL_LOCAL_PATTERN = /^[a-z0-9]+(?:\.[a-z0-9]+)+$/i;
+
+/** Work email must look like firstname.lastname@exhibytesolution.com. */
+export function workEmailError(value: string): string | null {
+  const trimmed = value.trim();
+  if (!trimmed) return "Work email is required.";
+
+  const example = `firstname.lastname@${WORK_EMAIL_DOMAIN}`;
+  const atIndex = trimmed.indexOf("@");
+  if (atIndex <= 0 || atIndex !== trimmed.lastIndexOf("@") || atIndex === trimmed.length - 1) {
+    return `Enter a valid work email (e.g. ${example}).`;
+  }
+
+  const local = trimmed.slice(0, atIndex);
+  const domain = trimmed.slice(atIndex + 1).toLowerCase();
+
+  if (domain !== WORK_EMAIL_DOMAIN) {
+    return `Work email must end with @${WORK_EMAIL_DOMAIN}.`;
+  }
+  if (!WORK_EMAIL_LOCAL_PATTERN.test(local)) {
+    return `Use the format firstname.lastname@${WORK_EMAIL_DOMAIN}.`;
+  }
+  return null;
+}
+
 export function isValidEmail(value: string): boolean {
   return emailError(value) == null;
 }
@@ -405,7 +450,15 @@ function ageFromBirthday(iso: string, today = new Date()): number | null {
  */
 export function validateEmployeeForm(
   form: EmployeeFormState,
-  options?: { requireSalary?: boolean },
+  options?: {
+    requireSalary?: boolean;
+    /** Bank account + IFSC must be filled in (used when adding an employee). */
+    requireBankDetails?: boolean;
+    /** Username + password must be filled in (used when adding an employee). */
+    requireCredentials?: boolean;
+    /** Work email must be filled in (used when adding an employee). */
+    requireWorkEmail?: boolean;
+  },
 ): EmployeeFieldErrors {
   const errors: EmployeeFieldErrors = {};
   const today = todayIsoDate();
@@ -437,7 +490,26 @@ export function validateEmployeeForm(
     }
   }
 
-  if (form.password.trim()) {
+  if (!form.workEmail.trim()) {
+    if (options?.requireWorkEmail) {
+      errors.workEmail = "Work email is required.";
+    }
+  } else {
+    const workEmailErr = workEmailError(form.workEmail);
+    if (workEmailErr) {
+      errors.workEmail = workEmailErr;
+    }
+  }
+
+  if (options?.requireCredentials && !form.username.trim()) {
+    errors.username = "Username is required.";
+  }
+
+  if (!form.password.trim()) {
+    if (options?.requireCredentials) {
+      errors.password = "Password is required.";
+    }
+  } else {
     const passwordError = passwordStrengthError(form.password);
     if (passwordError) {
       errors.password = passwordError;
@@ -512,32 +584,44 @@ export function validateEmployeeForm(
   }
 
   const pan = form.panNumber.replace(/\s/g, "").toUpperCase();
-  if (pan && !isValidPan(pan)) {
-    errors.panNumber = "Enter a valid PAN (e.g. ABCDE1234F), or leave blank.";
+  if (!pan) {
+    errors.panNumber = "PAN number is required.";
+  } else if (!isValidPan(pan)) {
+    errors.panNumber = "Enter a valid PAN (e.g. ABCDE1234F).";
   }
 
   const aadhaar = form.aadharNumber.replace(/\D/g, "");
-  if (aadhaar && !isValidAadhaar(aadhaar)) {
-    errors.aadharNumber = "Enter a valid 12-digit Aadhaar number, or leave blank.";
+  if (!aadhaar) {
+    errors.aadharNumber = "Aadhaar number is required.";
+  } else if (!isValidAadhaar(aadhaar)) {
+    errors.aadharNumber = "Enter a valid 12-digit Aadhaar number.";
   }
 
   const bankAccount = form.bankAccountNumber.replace(/\D/g, "");
-  if (bankAccount && !isValidBankAccountNumber(bankAccount)) {
-    errors.bankAccountNumber = `Enter a valid bank account number (${BANK_ACCOUNT_MIN_LENGTH}–${BANK_ACCOUNT_MAX_LENGTH} digits), or leave blank.`;
+  if (!bankAccount && options?.requireBankDetails) {
+    errors.bankAccountNumber = "Bank account number is required.";
+  } else if (bankAccount && !isValidBankAccountNumber(bankAccount)) {
+    errors.bankAccountNumber = options?.requireBankDetails
+      ? `Enter a valid bank account number (${BANK_ACCOUNT_MIN_LENGTH}–${BANK_ACCOUNT_MAX_LENGTH} digits).`
+      : `Enter a valid bank account number (${BANK_ACCOUNT_MIN_LENGTH}–${BANK_ACCOUNT_MAX_LENGTH} digits), or leave blank.`;
   }
 
   const ifsc = form.ifscCode.replace(/\s/g, "").toUpperCase();
-  if (ifsc && !isValidIfscCode(ifsc)) {
-    errors.ifscCode = `Enter a valid ${IFSC_CODE_LENGTH}-character IFSC code, or leave blank.`;
+  if (!ifsc && options?.requireBankDetails) {
+    errors.ifscCode = "IFSC code is required.";
+  } else if (ifsc && !isValidIfscCode(ifsc)) {
+    errors.ifscCode = options?.requireBankDetails
+      ? `Enter a valid ${IFSC_CODE_LENGTH}-character IFSC code.`
+      : `Enter a valid ${IFSC_CODE_LENGTH}-character IFSC code, or leave blank.`;
   }
 
-  const parentNameErr = personNameError(form.parentName, "Parent / guardian name");
+  const parentNameErr = personNameError(form.parentName, "Contact name");
   if (parentNameErr) {
     errors.parentName = parentNameErr;
   }
 
   if (!form.parentContact.trim()) {
-    errors.parentContact = "Parent / guardian contact is required.";
+    errors.parentContact = "Contact number is required.";
   } else if (!isValidIndianMobile(form.parentContact)) {
     errors.parentContact = "Enter a valid 10-digit Indian mobile number.";
   } else if (
@@ -545,9 +629,9 @@ export function validateEmployeeForm(
     parseIndianMobileDigits(form.contactNumber) === parseIndianMobileDigits(form.parentContact)
   ) {
     errors.parentContact =
-      "Parent / guardian contact must be different from the employee contact number.";
+      "Emergency contact number must be different from the employee contact number.";
     errors.contactNumber =
-      "Employee contact number must be different from the parent / guardian contact.";
+      "Employee contact number must be different from the emergency contact number.";
   }
 
   const parentDetailsErr = parentDetailsError(form.parentDetails);
@@ -555,6 +639,24 @@ export function validateEmployeeForm(
     errors.parentDetails = parentDetailsErr;
   }
 
+  return errors;
+}
+
+/** Documents that must be uploaded when a new employee is created. */
+export const REQUIRED_NEW_EMPLOYEE_DOCUMENTS = [
+  { field: "pancard", label: "PAN Card" },
+  { field: "aadharCard", label: "Aadhaar Card" },
+  { field: "marksheet", label: "Marksheet" },
+] as const;
+
+/** `files` is the set of selected/uploaded files, keyed by document field. */
+export function validateRequiredDocuments(
+  files: Partial<Record<string, unknown>>,
+): EmployeeFieldErrors {
+  const errors: EmployeeFieldErrors = {};
+  for (const { field, label } of REQUIRED_NEW_EMPLOYEE_DOCUMENTS) {
+    if (!files[field]) errors[field] = `${label} is required.`;
+  }
   return errors;
 }
 

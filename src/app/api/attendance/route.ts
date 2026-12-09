@@ -6,13 +6,21 @@ import {
   IDEAL_SHIFT_HOURS,
   IDEAL_WORKING_HOURS,
   WORK_MODE_OPTIONS,
+  idealWorkingHoursForWorkMode,
   isHalfDayUnpaidWorkMode,
 } from "@/lib/attendance/constants";
 import { formatBreakAllowance, parseDurationToMs, parseTimeOnDate } from "@/lib/attendance/time";
-import { resolveAttendanceEmployeeForTarget } from "@/lib/attendance/employee";
+import {
+  resolveAttendanceEmployeeForRecord,
+  resolveAttendanceEmployeeForTarget,
+} from "@/lib/attendance/employee";
+import { sheetRowToForm } from "@/lib/employee";
+import { listAllEmployeeRows } from "@/lib/employees/repository";
+import { ROLES } from "@/app/consts/common";
 import {
   computeLiveWorkedMs,
   getAttendanceRepository,
+  type AttendanceRepository,
   hasAttendanceStorage,
   toAttendanceStorageRef,
 } from "@/lib/attendance/repository";
@@ -48,9 +56,103 @@ function parseTargetSheetRow(searchParams: URLSearchParams, userSheetRow?: numbe
   return Number.isFinite(parsed) && parsed >= 2 ? parsed : userSheetRow;
 }
 
+type MonthRecord = Awaited<ReturnType<AttendanceRepository["getMonthAttendance"]>>[number];
+
+function toHistoryRecord(r: MonthRecord) {
+  return {
+    id: r.date,
+    date: r.date,
+    workMode: r.workMode,
+    punchIn: r.punchIn,
+    punchOut: r.punchOut,
+    breakStart: r.breakStart,
+    breakEnd: r.breakEnd,
+    breakTime: r.totalBreakTime,
+    workingHours: r.workingHours,
+    overtime: r.overtime,
+    status: r.status,
+    overtimeApproval: r.isOvertimeApproved,
+    earlyLeaveReason: r.earlyLeaveReason,
+    dailyUpdate: r.dailyUpdate,
+  };
+}
+
+/** Run `fn` over `items` with at most `limit` calls in flight (keeps Google/Firestore happy). */
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  fn: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await fn(items[index]!);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
 export const GET = withActiveSession(async (req, user) => {
   try {
     const { searchParams } = new URL(req.url);
+
+    // HR / Super Admin: one month of attendance for every employee ("All Employees").
+    if (searchParams.get("scope") === "all") {
+      if (!canManageEmployees(user.role)) {
+        return NextResponse.json({ success: false, message: "Forbidden" }, { status: 403 });
+      }
+
+      const year = parseInt(searchParams.get("year") ?? "", 10);
+      const month = parseInt(searchParams.get("month") ?? "", 10);
+      if (!Number.isFinite(year) || !Number.isFinite(month) || month < 0 || month > 11) {
+        return NextResponse.json(
+          { success: false, message: "Invalid year or month" },
+          { status: 400 },
+        );
+      }
+
+      const attendanceRepo = getAttendanceRepository();
+      const employeeRecords = await listAllEmployeeRows();
+      const targets = employeeRecords.filter((record) => {
+        const form = sheetRowToForm(record.headers, record.row);
+        return form.role.trim().toLowerCase() !== ROLES.SUPER_ADMIN && form.employeeId.trim();
+      });
+
+      let skippedEmployees = 0;
+      const perEmployee = await mapWithConcurrency(targets, 5, async (record) => {
+        try {
+          const employee = await resolveAttendanceEmployeeForRecord(record);
+          if (!employee || !hasAttendanceStorage(employee)) return [];
+
+          const monthRecords = await attendanceRepo.getMonthAttendance(
+            toAttendanceStorageRef(employee),
+            year,
+            month,
+          );
+          return monthRecords.map((r) => ({
+            ...toHistoryRecord(r),
+            id: `${employee.sheetRow}:${r.date}`,
+            employeeName: employee.employeeName,
+            employeeId: employee.employeeId,
+            employeeSheetRow: employee.sheetRow,
+          }));
+        } catch (error) {
+          console.error(`All-employee attendance: skipped row ${record.sheetRow}`, error);
+          skippedEmployees += 1;
+          return [];
+        }
+      });
+
+      return NextResponse.json({
+        success: true,
+        records: perEmployee.flat(),
+        skippedEmployees,
+      });
+    }
+
     const targetSheetRow = parseTargetSheetRow(searchParams, user.sheetRow);
     const employee = await resolveAttendanceEmployeeForTarget(user, targetSheetRow);
     if (!hasAttendanceStorage(employee)) {
@@ -111,22 +213,7 @@ export const GET = withActiveSession(async (req, user) => {
 
       return NextResponse.json({
         success: true,
-        records: records.map((r) => ({
-          id: r.date,
-          date: r.date,
-          workMode: r.workMode,
-          punchIn: r.punchIn,
-          punchOut: r.punchOut,
-          breakStart: r.breakStart,
-          breakEnd: r.breakEnd,
-          breakTime: r.totalBreakTime,
-          workingHours: r.workingHours,
-          overtime: r.overtime,
-          status: r.status,
-          overtimeApproval: r.isOvertimeApproved,
-          earlyLeaveReason: r.earlyLeaveReason,
-          dailyUpdate: r.dailyUpdate,
-        })),
+        records: records.map(toHistoryRecord),
       });
     }
 
@@ -139,7 +226,7 @@ export const GET = withActiveSession(async (req, user) => {
       }),
     ]);
     const workedMs = today ? computeLiveWorkedMs(today) : 0;
-    const idealHours = isHalfDayUnpaidWorkMode(today?.workMode) ? 4 : IDEAL_WORKING_HOURS;
+    const idealHours = idealWorkingHoursForWorkMode(today?.workMode);
     const idealBreakHours = isHalfDayUnpaidWorkMode(today?.workMode) ? 0 : IDEAL_BREAK_HOURS;
     const idealMs = idealHours * 60 * 60 * 1000;
     const remainingMs = Math.max(0, idealMs - workedMs);
@@ -246,10 +333,16 @@ export const POST = withActiveSession(async (req, user) => {
 
     if (punchActions.has(action)) {
       try {
+        const todayBeforeAction = await attendanceRepo.getTodayAttendance(storageRef);
+        const hasOpenPunchSession = Boolean(
+          todayBeforeAction?.punchIn?.trim() && !todayBeforeAction?.punchOut?.trim(),
+        );
         await assertPunchAllowedWhileOnLeave({
           employeeId: employee!.employeeId,
           employeeName: employee!.employeeName,
           attendanceSpreadsheetId: employee!.attendanceSpreadsheetId,
+          action,
+          hasOpenPunchSession,
         });
       } catch (leaveError) {
         return NextResponse.json(
@@ -340,9 +433,11 @@ export const POST = withActiveSession(async (req, user) => {
         workedFormatted: formatDurationHms(workedMs),
         earlyLeaveReason: record.earlyLeaveReason ?? "",
         dailyUpdate: record.dailyUpdate ?? "",
-        idealHours: isHalfDayUnpaidWorkMode(record.workMode) ? 4 : IDEAL_WORKING_HOURS,
+        idealHours: idealWorkingHoursForWorkMode(record.workMode),
         idealBreakHours: isHalfDayUnpaidWorkMode(record.workMode) ? 0 : IDEAL_BREAK_HOURS,
-        idealShiftHours: isHalfDayUnpaidWorkMode(record.workMode) ? 4 : IDEAL_SHIFT_HOURS,
+        idealShiftHours:
+          idealWorkingHoursForWorkMode(record.workMode) +
+          (isHalfDayUnpaidWorkMode(record.workMode) ? 0 : IDEAL_BREAK_HOURS),
       },
     });
 
@@ -423,9 +518,11 @@ export const PATCH = withActiveSession(async (req, user) => {
         workedFormatted: formatDurationHms(workedMs),
         earlyLeaveReason: record.earlyLeaveReason ?? "",
         dailyUpdate: record.dailyUpdate ?? "",
-        idealHours: isHalfDayUnpaidWorkMode(record.workMode) ? 4 : IDEAL_WORKING_HOURS,
+        idealHours: idealWorkingHoursForWorkMode(record.workMode),
         idealBreakHours: isHalfDayUnpaidWorkMode(record.workMode) ? 0 : IDEAL_BREAK_HOURS,
-        idealShiftHours: isHalfDayUnpaidWorkMode(record.workMode) ? 4 : IDEAL_SHIFT_HOURS,
+        idealShiftHours:
+          idealWorkingHoursForWorkMode(record.workMode) +
+          (isHalfDayUnpaidWorkMode(record.workMode) ? 0 : IDEAL_BREAK_HOURS),
       },
     });
   } catch (error: unknown) {

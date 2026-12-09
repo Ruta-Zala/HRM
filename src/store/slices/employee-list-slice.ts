@@ -2,12 +2,12 @@ import { createAsyncThunk, createSlice, type PayloadAction } from "@reduxjs/tool
 
 import { ROLES, STATUS } from "@/app/consts/common";
 import { readResponseJson } from "@/lib/api/read-response-json";
-import { toUserFacingActionError, toUserFacingFetchError } from "@/lib/api/user-facing-error";
+import { toUserFacingFetchError } from "@/lib/api/user-facing-error";
 import {
   isAccountInactiveRedirectError,
   isAccountInactiveRedirectPending,
 } from "@/lib/account-inactive-client";
-import { parseEmployeeListApiResponse } from "@/lib/employee";
+import { formatEmployeeRoleLabel, parseEmployeeListApiResponse } from "@/lib/employee";
 import type { UserRole } from "@/types/auth";
 import type { Employee, EmployeeStatus } from "@/types/employee";
 
@@ -136,8 +136,7 @@ export function isEmployeeInactive(status: string): boolean {
 }
 
 export function formatEmployeeRole(role: string): string {
-  if (!role) return "";
-  return role.split("_").join(" ");
+  return formatEmployeeRoleLabel(role);
 }
 
 const employeeListSlice = createSlice({
@@ -180,14 +179,9 @@ const employeeListSlice = createSlice({
           employee.status = STATUS.INACTIVE as EmployeeStatus;
         }
       })
-      .addCase(offboardEmployee.rejected, (state, action) => {
+      .addCase(offboardEmployee.rejected, (state) => {
         state.offboarding = false;
-        if (isAccountInactiveRedirectPending() || isAccountInactiveRedirectError(action.error)) {
-          return;
-        }
-        state.error = toUserFacingActionError(
-          action.error.message ?? "Failed to offboard employee",
-        );
+        // Errors are shown via toast on the offboarding page — do not set helper text.
       });
   },
 });

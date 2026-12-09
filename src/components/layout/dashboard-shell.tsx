@@ -24,10 +24,19 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
   const gateRole = user ? roleRequiresAbsenceExplanationGate(user.role) : false;
   const onPunchPage = pathname === PUNCH_GATE_ROUTE || pathname.startsWith(`${PUNCH_GATE_ROUTE}/`);
   const gateApplies = gateRole && !onPunchPage;
-  const [gateActive, setGateActive] = useState<boolean | null>(() => {
+
+  // Only block UI when we already know the punch desk is required (e.g. session hint).
+  // Otherwise show the dashboard immediately; gate sync runs in the background.
+  const [gateActive, setGateActive] = useState<boolean>(() => {
     if (!gateApplies) return false;
-    return readAbsenceGateSessionHint();
+    return readAbsenceGateSessionHint() === true;
   });
+  const [prevGateApplies, setPrevGateApplies] = useState(gateApplies);
+
+  if (gateApplies !== prevGateApplies) {
+    setPrevGateApplies(gateApplies);
+    if (!gateApplies) setGateActive(false);
+  }
 
   useEffect(() => {
     if (!loading && !user) {
@@ -60,11 +69,11 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
           router.replace(PUNCH_GATE_ROUTE);
         }
       } catch {
-        const hint = readAbsenceGateSessionHint();
-        if (!cancelled && hint === true) {
+        if (cancelled) return;
+        if (readAbsenceGateSessionHint() === true) {
           setGateActive(true);
           router.replace(PUNCH_GATE_ROUTE);
-        } else if (!cancelled) {
+        } else {
           setGateActive(false);
         }
       }
@@ -86,7 +95,7 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
     );
   }
 
-  if (gateApplies && gateActive !== false) {
+  if (gateApplies && gateActive) {
     return (
       <div className="bg-ex-bg flex min-h-screen items-center justify-center">
         <div className="flex flex-col items-center gap-3">

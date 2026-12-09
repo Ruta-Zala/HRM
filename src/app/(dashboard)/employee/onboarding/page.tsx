@@ -9,7 +9,7 @@ import { PageHeader } from "@/components/ui/page-header";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
-import { Select } from "@/components/ui/select";
+import { SearchableSelect } from "@/components/ui/searchable-select";
 import { Textarea } from "@/components/ui/textarea";
 import { DateInput } from "@/components/ui/date-input";
 import { useAuth } from "@/contexts/auth-provider";
@@ -22,16 +22,14 @@ import {
   formatEmployeeRole,
   isEmployeeInactive,
   offboardEmployee,
-  selectEmployeeListError,
   selectEmployeeListLoading,
   selectEmployeeOffboarding,
   selectOffboardingEmployeeOptions,
 } from "@/store/slices/employee-list-slice";
 
-function formatEmployeeOptionLabel(name: string, employeeId: string, role: string): string {
-  const idPart = employeeId ? ` (${employeeId})` : "";
+function formatEmployeeOptionLabel(name: string, role: string): string {
   const rolePart = role ? ` — ${formatEmployeeRole(role)}` : "";
-  return `${name}${idPart}${rolePart}`;
+  return `${name}${rolePart}`;
 }
 
 export default function OnboardingPage() {
@@ -44,23 +42,38 @@ export default function OnboardingPage() {
 
   const loading = useAppSelector(selectEmployeeListLoading);
   const offboarding = useAppSelector(selectEmployeeOffboarding);
-  const listError = useAppSelector(selectEmployeeListError);
   const employees = useAppSelector((state) => selectOffboardingEmployeeOptions(state, user?.role));
 
-  const canViewInactive = user?.role === ROLES.HR_MANAGER || user?.role === ROLES.SUPER_ADMIN;
+  const { activeEmployees } = useMemo(() => {
+    // HR cannot offboard themselves — hide own profile from the list.
+    const selfSheetRow =
+      user?.role === ROLES.HR_MANAGER && user.sheetRow != null ? String(user.sheetRow) : null;
+    const withoutSelf = selfSheetRow
+      ? employees.filter((employee) => String(employee.sheetRow) !== selfSheetRow)
+      : employees;
+    const active = withoutSelf.filter((e) => !isEmployeeInactive(e.status));
+    return { activeEmployees: active };
+  }, [employees, user]);
 
-  const { activeEmployees, inactiveEmployees } = useMemo(() => {
-    const active = employees.filter((e) => !isEmployeeInactive(e.status));
-    const inactive = canViewInactive ? employees.filter((e) => isEmployeeInactive(e.status)) : [];
-    return { activeEmployees: active, inactiveEmployees: inactive };
-  }, [employees, canViewInactive]);
+  const employeeOptions = useMemo(
+    () =>
+      activeEmployees.map((employee) => ({
+        value: String(employee.sheetRow),
+        label: formatEmployeeOptionLabel(employee.name, employee.role),
+      })),
+    [activeEmployees],
+  );
+
+  const selectedEmployeeValue = employeeOptions.some((option) => option.value === selectedEmployee)
+    ? selectedEmployee
+    : "";
 
   useEffect(() => {
     void dispatch(fetchEmployeeList());
   }, [dispatch]);
 
   const handleOffboard = async () => {
-    if (!selectedEmployee) {
+    if (!selectedEmployeeValue) {
       pushToast({
         title: "Offboarding Failed",
         body: "Please select an employee.",
@@ -96,7 +109,7 @@ export default function OnboardingPage() {
     try {
       await dispatch(
         offboardEmployee({
-          sheetRow: selectedEmployee,
+          sheetRow: selectedEmployeeValue,
           lastWorkingDay: lastWorkingDay.trim(),
           reason: reason.trim(),
         }),
@@ -126,98 +139,104 @@ export default function OnboardingPage() {
     <div className="space-y-8">
       <PageHeader
         title="On Boarding & Off Boarding"
-        description="Checklists, asset assignments, and exit interviews. Hook these steps to Google Drive document packs and Slack channels."
-        actions={
-          <Link href="/employee/new">
-            <Button size="sm">
-              <UserPlus className="size-4" />
-              Add
-            </Button>
-          </Link>
-        }
+        description="Add new hires to the roster, or offboard employees with last working day and exit notes."
       />
-      <Card className="max-w-xl">
-        <CardHeader>
-          <CardTitle>Off Boarding</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          <div className="space-y-2">
-            <Label htmlFor="offboard-employee">Employee</Label>
-            <Select
-              id="offboard-employee"
-              value={selectedEmployee}
-              onChange={(e) => setSelectedEmployee(e.target.value)}
-              disabled={isBusy}
-            >
-              <option value="" disabled>
-                {loading ? "Loading employees…" : "Select"}
-              </option>
-              {activeEmployees.map((employee) => (
-                <option key={employee.sheetRow} value={employee.sheetRow}>
-                  {formatEmployeeOptionLabel(employee.name, employee.employeeId, employee.role)}
-                </option>
-              ))}
-              {inactiveEmployees.length > 0 ? (
-                <optgroup label="Inactive">
-                  {inactiveEmployees.map((employee) => (
-                    <option
-                      key={employee.sheetRow}
-                      value={employee.sheetRow}
-                      disabled
-                      title="This user is inactive"
-                    >
-                      {formatEmployeeOptionLabel(
-                        employee.name,
-                        employee.employeeId,
-                        employee.role,
-                      )}{" "}
-                    </option>
-                  ))}
-                </optgroup>
+
+      <div className="grid gap-6 lg:grid-cols-2 lg:items-start">
+        <Card className="overflow-hidden">
+          <CardHeader className="bg-ex-surface/40">
+            <div className="flex items-start gap-3">
+              <div className="bg-ex-secondary/15 text-ex-secondary flex size-11 shrink-0 items-center justify-center rounded-xl">
+                <UserPlus className="size-5" aria-hidden />
+              </div>
+              <div className="min-w-0">
+                <CardTitle>On Boarding</CardTitle>
+                <p className="text-ex-muted mt-1 text-sm leading-relaxed">
+                  Create a new employee profile with role, documents, and joining details.
+                </p>
+              </div>
+            </div>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-4 pt-5 sm:flex-row sm:items-center sm:justify-between">
+            <p className="text-ex-muted text-sm">
+              Opens the employee form to add someone to the active roster.
+            </p>
+            <Link href="/employee/new" className="shrink-0 self-start sm:self-auto">
+              <Button size="md" type="button">
+                <UserPlus className="size-4" aria-hidden />
+                Add Employee
+              </Button>
+            </Link>
+          </CardContent>
+        </Card>
+
+        <Card className="overflow-hidden">
+          <CardHeader className="bg-ex-surface/40">
+            <div className="flex items-start gap-3">
+              <div className="bg-ex-chip-danger-bg text-ex-chip-danger-fg flex size-11 shrink-0 items-center justify-center rounded-xl">
+                <UserMinus className="size-5" aria-hidden />
+              </div>
+              <div className="min-w-0">
+                <CardTitle>Off Boarding</CardTitle>
+                <p className="text-ex-muted mt-1 text-sm leading-relaxed">
+                  Mark an employee inactive with last working day and exit reason.
+                </p>
+              </div>
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-3 pt-5">
+            <div className="space-y-2">
+              <Label htmlFor="offboard-employee">Employee</Label>
+              <SearchableSelect
+                id="offboard-employee"
+                options={employeeOptions}
+                value={selectedEmployeeValue}
+                onChange={setSelectedEmployee}
+                placeholder={loading ? "Loading Employees…" : "Select"}
+                searchPlaceholder="Search Employee…"
+                emptyMessage="No Matching Employees"
+                disabled={isBusy || loading}
+              />
+              {!loading && activeEmployees.length === 0 ? (
+                <p className="text-ex-muted text-sm">No Employees Found.</p>
               ) : null}
-            </Select>
-            {listError ? (
-              <p className="text-sm text-red-600 dark:text-red-400">{listError}</p>
-            ) : null}
-            {!loading && !listError && employees.length === 0 ? (
-              <p className="text-ex-muted text-sm">No employees found.</p>
-            ) : null}
-          </div>
-          <div className="space-y-2">
-            <Label htmlFor="last-working-day">Last working day</Label>
-            <DateInput
-              id="last-working-day"
-              value={lastWorkingDay}
-              onChange={setLastWorkingDay}
-              minDate={todayIsoDate()}
-              maxYear={new Date().getFullYear() + 1}
-              disabled={isBusy}
-              required
-            />
-          </div>
-          <div className="space-y-2">
-            <Label htmlFor="offboard-reason">Reason</Label>
-            <Textarea
-              id="offboard-reason"
-              value={reason}
-              onChange={(e) => setReason(e.target.value)}
-              placeholder="Reason for leaving, handover notes, etc."
-              rows={4}
-              disabled={isBusy}
-              required
-            />
-          </div>
-          <Button
-            type="button"
-            className="w-full sm:w-auto"
-            disabled={isBusy || activeEmployees.length === 0}
-            onClick={() => void handleOffboard()}
-          >
-            <UserMinus className="size-4" />
-            {offboarding ? "Offboarding…" : "Off board"}
-          </Button>
-        </CardContent>
-      </Card>
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="last-working-day">Last Working Day</Label>
+              <DateInput
+                id="last-working-day"
+                value={lastWorkingDay}
+                onChange={setLastWorkingDay}
+                minDate={todayIsoDate()}
+                maxYear={new Date().getFullYear() + 1}
+                disabled={isBusy}
+                required
+              />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="offboard-reason">Reason</Label>
+              <Textarea
+                id="offboard-reason"
+                value={reason}
+                onChange={(e) => setReason(e.target.value)}
+                placeholder="Reason for leaving, handover notes, etc."
+                rows={4}
+                disabled={isBusy}
+                required
+              />
+            </div>
+            <Button
+              type="button"
+              className="w-full sm:w-auto"
+              disabled={isBusy || activeEmployees.length === 0}
+              onClick={() => void handleOffboard()}
+            >
+              <UserMinus className="size-4" aria-hidden />
+              {offboarding ? "Offboarding…" : "Off Board"}
+            </Button>
+          </CardContent>
+        </Card>
+      </div>
     </div>
   );
 }

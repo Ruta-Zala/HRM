@@ -8,18 +8,18 @@ import { useRouter } from "next/navigation";
 import { CorrectionForm } from "@/components/attendance/correction-form";
 import { AbsenceExplanationPanel } from "@/components/attendance/absence-explanation-panel";
 import { EarlyLeaveDialog } from "@/components/attendance/early-leave-dialog";
-import { PunchDesk } from "@/components/attendance/punch-desk";
+import { PunchDesk, PunchDeskSkeleton } from "@/components/attendance/punch-desk";
 import { AccessDenied } from "@/components/ui/access-denied";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Select } from "@/components/ui/select";
+import { Skeleton } from "@/components/ui/skeleton";
 import { useTodayAttendance } from "@/hooks/use-today-attendance";
 import { useAuth } from "@/contexts/auth-provider";
 import { useNotifications } from "@/contexts/notifications-provider";
 import { toUserFacingActionError } from "@/lib/api/user-facing-error";
 import { roleCanPunchInOut } from "@/lib/auth/roles";
 import { roleRequiresAbsenceExplanationGate } from "@/lib/attendance/absence-gate";
-import { readAbsenceGateSessionHint } from "@/lib/attendance/absence-gate-session";
 import { updateDailyUpdate } from "@/lib/attendance/client";
 import { WORK_MODE, WORK_MODE_OPTIONS, workModeOptionLabel } from "@/lib/attendance/constants";
 
@@ -50,20 +50,16 @@ export default function PunchPage() {
   const [dailyUpdateError, setDailyUpdateError] = useState<string | null>(null);
   const [workMode, setWorkMode] = useState<string>(WORK_MODE.FULL_DAY_ONSITE);
   // Stay blocked until the absence check finishes successfully with no pending items.
-  // Derived from the panel report so we never sync props into state via an effect.
-  const initialGateHint = readAbsenceGateSessionHint();
+  // Do not trust a login "false" hint to unhide the desk — that race can flash PunchDesk
+  // before the late-coming explanation loads, then bounce the user back to the form.
   const [absenceGate, setAbsenceGate] = useState<{
     blocked: boolean;
     error: string | null;
-  } | null>(() =>
-    showAbsenceGate
-      ? initialGateHint === false
-        ? { blocked: false, error: null }
-        : null
-      : { blocked: false, error: null },
-  );
-  const absenceGateBlocked = showAbsenceGate && (absenceGate?.blocked ?? initialGateHint !== false);
+  } | null>(() => (showAbsenceGate ? null : { blocked: false, error: null }));
+  const absenceGateChecking = showAbsenceGate && absenceGate === null;
+  const absenceGateBlocked = showAbsenceGate && (absenceGate?.blocked ?? true);
   const absenceGateError = showAbsenceGate ? (absenceGate?.error ?? null) : null;
+  const showPunchSkeleton = absenceGateChecking || (!absenceGateBlocked && loading && !today);
 
   const targetMs = (today?.idealHours ?? 8) * 60 * 60 * 1000;
   const shortfallMs = Math.max(0, targetMs - liveWorkedMs);
@@ -125,8 +121,17 @@ export default function PunchPage() {
 
   if (authLoading) {
     return (
-      <div className="flex min-h-[40vh] items-center justify-center">
-        <Loader2 className="text-ex-muted size-8 animate-spin" aria-hidden />
+      <div className="w-full space-y-6" aria-busy aria-live="polite" aria-label="Loading punch desk">
+        <div className="space-y-2">
+          <Skeleton className="h-8 w-40 rounded-md" />
+          <Skeleton className="h-4 w-72 max-w-full rounded-md" />
+        </div>
+        <div className="border-ex-border space-y-2 rounded-xl border p-4">
+          <Skeleton className="h-5 w-24 rounded-md" />
+          <Skeleton className="h-10 w-full rounded-lg" />
+          <Skeleton className="h-3 w-56 rounded-md" />
+        </div>
+        <PunchDeskSkeleton />
       </div>
     );
   }
@@ -135,13 +140,13 @@ export default function PunchPage() {
     return (
       <div className="w-full space-y-6">
         <AccessDenied
-          title="Punch desk unavailable"
+          title="Punch Desk Unavailable"
           description="Punch in/out is only available for Employee and HR Manager roles."
           action={
             <Link href="/dashboard">
               <Button variant="outline" size="sm">
                 <ArrowLeft className="size-4" />
-                Back to dashboard
+                Back to Dashboard
               </Button>
             </Link>
           }
@@ -153,7 +158,7 @@ export default function PunchPage() {
   return (
     <div className="w-full space-y-6">
       <div className="space-y-1">
-        <h1 className="text-ex-primary text-2xl font-bold tracking-tight">Punch desk</h1>
+        <h1 className="text-ex-primary text-2xl font-bold tracking-tight">Punch Desk</h1>
         <p className="text-ex-muted text-sm">
           Your daily check-in — one tap to start, one tap to finish.
         </p>
@@ -171,17 +176,26 @@ export default function PunchPage() {
             setAbsenceGate({ blocked: status.blocked, error: status.error });
           }}
           onSubmitted={() => {
-            window.location.reload();
+            void refresh();
           }}
         />
       ) : null}
 
-      {showAbsenceGate && absenceGateBlocked ? null : (
+      {showPunchSkeleton ? (
+        <>
+          <div className="border-ex-border space-y-2 rounded-xl border p-4">
+            <Skeleton className="h-5 w-24 rounded-md" />
+            <Skeleton className="h-10 w-full rounded-lg" />
+            <Skeleton className="h-3 w-56 rounded-md" />
+          </div>
+          <PunchDeskSkeleton />
+        </>
+      ) : !absenceGateBlocked ? (
         <>
           {!today?.hasPunchedIn ? (
             <Card>
               <CardHeader>
-                <CardTitle className="text-base">Work mode</CardTitle>
+                <CardTitle className="text-base">Work Mode</CardTitle>
               </CardHeader>
               <CardContent className="space-y-2">
                 <Select
@@ -240,7 +254,7 @@ export default function PunchPage() {
           {today?.hasPunchedIn ? (
             <Card>
               <CardHeader>
-                <CardTitle className="text-base">Daily update</CardTitle>
+                <CardTitle className="text-base">Daily Update</CardTitle>
               </CardHeader>
               <CardContent className="space-y-3">
                 <textarea
@@ -266,7 +280,7 @@ export default function PunchPage() {
                         Saving...
                       </>
                     ) : (
-                      "Save update"
+                      "Save Update"
                     )}
                   </Button>
                 </div>
@@ -284,7 +298,7 @@ export default function PunchPage() {
             </div>
           ) : null}
         </>
-      )}
+      ) : null}
     </div>
   );
 }

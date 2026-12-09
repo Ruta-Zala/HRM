@@ -370,6 +370,8 @@ function rowFromValues(values: string[], sheetRow: number): AttendanceRow {
   const punchOut = values[ATTENDANCE_COL.punchOut] ?? "";
   const punchedOut = Boolean(punchOut.trim());
   const workMode = values[ATTENDANCE_COL.workMode] ?? WORK_MODE.FULL_DAY_ONSITE;
+  const overtimeApproval =
+    values[ATTENDANCE_COL.isOvertimeApproved] ?? OVERTIME_APPROVAL.NOT_CONSIDERED;
   const totalBreakTime = resolveTotalBreakTimeFromClocks({
     breakStart: values[ATTENDANCE_COL.breakStart] ?? "",
     breakEnd: values[ATTENDANCE_COL.breakEnd] ?? "",
@@ -387,11 +389,22 @@ function rowFromValues(values: string[], sheetRow: number): AttendanceRow {
     punchedOut,
     workMode,
   });
+
+  // Prefer persisted WH / OT / status so totals match column H/J (not a live recompute
+  // that ignores a break already baked into stored working hours).
+  const storedWorkingHours = (values[ATTENDANCE_COL.workingHours] ?? "").trim();
+  const useStored = punchedOut && storedWorkingHours.length > 0;
+  const workingHours = punchedOut ? (useStored ? storedWorkingHours : metrics.workingHours) : "";
+  const overtime = punchedOut
+    ? useStored
+      ? (values[ATTENDANCE_COL.overtime] ?? "").trim() || "—"
+      : metrics.overtime
+    : "—";
   const status = punchedOut
     ? resolveAttendanceStatus(
-        metrics.status,
-        values[ATTENDANCE_COL.isOvertimeApproved] ?? OVERTIME_APPROVAL.NOT_CONSIDERED,
-        metrics.overtime,
+        useStored ? (values[ATTENDANCE_COL.status] ?? "").trim() || metrics.status : metrics.status,
+        overtimeApproval,
+        overtime,
       )
     : (values[ATTENDANCE_COL.status] ?? WORKING_STATUS.IN_PROGRESS);
 
@@ -404,16 +417,15 @@ function rowFromValues(values: string[], sheetRow: number): AttendanceRow {
     breakStart: values[ATTENDANCE_COL.breakStart] ?? "",
     breakEnd: values[ATTENDANCE_COL.breakEnd] ?? "",
     totalBreakTime,
-    workingHours: punchedOut ? metrics.workingHours : "",
+    workingHours,
     status,
-    overtime: punchedOut ? metrics.overtime : "—",
+    overtime,
     earlyLeaveReason:
       punchedOut && status !== WORKING_STATUS.SHORT
         ? ""
         : (values[ATTENDANCE_COL.earlyLeaveReason] ?? ""),
     dailyUpdate: values[ATTENDANCE_COL.dailyUpdate] ?? "",
-    isOvertimeApproved:
-      values[ATTENDANCE_COL.isOvertimeApproved] ?? OVERTIME_APPROVAL.NOT_CONSIDERED,
+    isOvertimeApproved: overtimeApproval,
   };
 }
 
@@ -834,15 +846,19 @@ async function applyWorkModeDropdownByTitle(
 
   const workModeColumnStart = ATTENDANCE_COL.workMode;
   const workModeColumnEnd = ATTENDANCE_COL.workMode + 1;
-  const hasRulesAlready = (targetSheet?.conditionalFormats ?? []).some((rule) => {
+  const existingFormats = targetSheet?.conditionalFormats ?? [];
+  const workModeRuleIndexes: number[] = [];
+  existingFormats.forEach((rule, index) => {
     const range = rule.ranges?.[0];
     const condition = rule.booleanRule?.condition;
-    return (
+    if (
       range?.sheetId === sheetId &&
       range.startColumnIndex === workModeColumnStart &&
       range.endColumnIndex === workModeColumnEnd &&
       condition?.type === "TEXT_EQ"
-    );
+    ) {
+      workModeRuleIndexes.push(index);
+    }
   });
 
   const workModeColors: Record<string, { red: number; green: number; blue: number }> = {
@@ -853,10 +869,23 @@ async function applyWorkModeDropdownByTitle(
     [WORK_MODE.PUBLIC_HOLIDAY]: { red: 0.95, green: 0.88, blue: 1 },
     [WORK_MODE.WEEKEND_HOLIDAY]: { red: 0.92, green: 0.92, blue: 0.92 },
     [WORK_MODE.FULL_DAY_ONSITE]: { red: 0.86, green: 0.97, blue: 0.89 },
+    [WORK_MODE.HALF_DAY_ONSITE]: { red: 0.78, green: 0.94, blue: 0.82 },
+    [WORK_MODE.HALF_DAY_PAID_LEAVE]: { red: 0.9, green: 0.97, blue: 0.9 },
     [WORK_MODE.HALF_DAY_UNPAID_LEAVE]: { red: 1, green: 0.95, blue: 0.83 },
+    [WORK_MODE.CASUAL_LEAVE]: { red: 1, green: 0.93, blue: 0.88 },
+    [WORK_MODE.PAID_LEAVE]: { red: 0.88, green: 0.95, blue: 0.88 },
   };
 
+  const defaultColor = { red: 0.95, green: 0.95, blue: 0.95 };
+
   const requests = [
+    // Delete highest indexes first so remaining indexes stay valid.
+    ...workModeRuleIndexes
+      .slice()
+      .sort((a, b) => b - a)
+      .map((index) => ({
+        deleteConditionalFormatRule: { sheetId, index },
+      })),
     {
       setDataValidation: {
         range: {
@@ -875,33 +904,31 @@ async function applyWorkModeDropdownByTitle(
         },
       },
     },
-    ...(!hasRulesAlready
-      ? WORK_MODE_OPTIONS.map((mode, index) => ({
-          addConditionalFormatRule: {
-            index,
-            rule: {
-              ranges: [
-                {
-                  sheetId,
-                  startRowIndex: 1,
-                  startColumnIndex: workModeColumnStart,
-                  endColumnIndex: workModeColumnEnd,
-                },
-              ],
-              booleanRule: {
-                condition: {
-                  type: "TEXT_EQ",
-                  values: [{ userEnteredValue: mode }],
-                },
-                format: {
-                  backgroundColor: workModeColors[mode],
-                  textFormat: { bold: true },
-                },
-              },
+    ...WORK_MODE_OPTIONS.map((mode, index) => ({
+      addConditionalFormatRule: {
+        index,
+        rule: {
+          ranges: [
+            {
+              sheetId,
+              startRowIndex: 1,
+              startColumnIndex: workModeColumnStart,
+              endColumnIndex: workModeColumnEnd,
+            },
+          ],
+          booleanRule: {
+            condition: {
+              type: "TEXT_EQ",
+              values: [{ userEnteredValue: mode }],
+            },
+            format: {
+              backgroundColor: workModeColors[mode] ?? defaultColor,
+              textFormat: { bold: true },
             },
           },
-        }))
-      : []),
+        },
+      },
+    })),
   ];
 
   await sheetsApi.spreadsheets.batchUpdate({

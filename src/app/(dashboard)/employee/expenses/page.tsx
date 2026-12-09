@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import Link from "next/link";
-import { ArrowLeft, CheckCircle2, Pencil, Plus, RefreshCw, X, XCircle } from "lucide-react";
+import { ArrowLeft, CheckCircle2, Pencil, Plus, RefreshCw, Trash2, X, XCircle } from "lucide-react";
 
 import { AccessDenied } from "@/components/ui/access-denied";
 import { Badge } from "@/components/ui/badge";
@@ -14,11 +14,13 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { MonthYearPicker } from "@/components/ui/month-year-picker";
 import { PageHeader } from "@/components/ui/page-header";
+import { DEFAULT_PAGE_SIZE, Pagination } from "@/components/ui/pagination";
 import { ConfirmationDialog } from "@/components/ui/confirmation-dialog";
 import { Select } from "@/components/ui/select";
 import { StatCard } from "@/components/ui/stat-card";
 import { Textarea } from "@/components/ui/textarea";
 import { useAuth } from "@/contexts/auth-provider";
+import { useNotifications } from "@/contexts/notifications-provider";
 import { readResponseJson } from "@/lib/api/read-response-json";
 import { toUserFacingActionError, toUserFacingFetchError } from "@/lib/api/user-facing-error";
 import { canManageEmployees } from "@/lib/auth/roles";
@@ -119,6 +121,7 @@ function statusVariant(status: ExpenseStatus): "warning" | "success" | "danger" 
 
 export default function ExpensesPage() {
   const { user, loading: authLoading } = useAuth();
+  const { pushToast } = useNotifications();
   const canManage = user ? canManageEmployees(user.role) : false;
 
   const now = useMemo(() => new Date(), []);
@@ -135,11 +138,12 @@ export default function ExpensesPage() {
   const [expenses, setExpenses] = useState<ExpenseRecord[]>([]);
   const [summary, setSummary] = useState<ExpenseSummary>(EMPTY_SUMMARY);
   const [loading, setLoading] = useState(true);
+  const [page, setPage] = useState(1);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [pendingMarkPaid, setPendingMarkPaid] = useState<ExpenseRecord | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<ExpenseRecord | null>(null);
 
   const [rejectingExpense, setRejectingExpense] = useState<ExpenseRecord | null>(null);
   const [rejectionReason, setRejectionReason] = useState("");
@@ -189,12 +193,12 @@ export default function ExpensesPage() {
     if (nextYear == null) return;
     setYear(nextYear);
     setMonth(nextMonth);
+    setPage(1);
   }
 
   const loadExpenses = useCallback(async () => {
     if (!canManage) return;
     setLoading(true);
-    setError(null);
     try {
       const params = new URLSearchParams({
         type: typeFilter,
@@ -219,11 +223,15 @@ export default function ExpensesPage() {
     } catch (err) {
       setExpenses([]);
       setSummary(EMPTY_SUMMARY);
-      setError(toUserFacingFetchError(err));
+      pushToast({
+        title: "Could not load expenses",
+        body: toUserFacingFetchError(err),
+        variant: "error",
+      });
     } finally {
       setLoading(false);
     }
-  }, [canManage, typeFilter, year, month]);
+  }, [canManage, typeFilter, year, month, pushToast]);
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- fetch expenses when filters change
@@ -264,7 +272,6 @@ export default function ExpensesPage() {
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
     setSaving(true);
-    setError(null);
 
     const resolvedCategory =
       category === "Other" && customCategory.trim() ? customCategory.trim() : category;
@@ -298,9 +305,20 @@ export default function ExpensesPage() {
       }
       setShowForm(false);
       resetForm();
+      pushToast({
+        title: editingId ? "Expense Updated" : "Expense Created",
+        body: editingId
+          ? "The expense was updated successfully."
+          : "The expense was created successfully.",
+        variant: "success",
+      });
       await loadExpenses();
     } catch (err) {
-      setError(toUserFacingActionError(err instanceof Error ? err : "Failed to save expense"));
+      pushToast({
+        title: editingId ? "Update Failed" : "Create Failed",
+        body: toUserFacingActionError(err instanceof Error ? err : "Failed to save expense"),
+        variant: "error",
+      });
     } finally {
       setSaving(false);
     }
@@ -308,7 +326,6 @@ export default function ExpensesPage() {
 
   async function handleMarkPaid(expense: ExpenseRecord) {
     setSaving(true);
-    setError(null);
     try {
       const res = await fetch("/api/expenses", {
         method: "PATCH",
@@ -325,11 +342,55 @@ export default function ExpensesPage() {
         throw new Error(json.message ?? "Failed to mark expense as paid");
       }
       setPendingMarkPaid(null);
+      pushToast({
+        title: "Marked as Paid",
+        body: "The expense was marked as paid.",
+        variant: "success",
+      });
       await loadExpenses();
     } catch (err) {
-      setError(
-        toUserFacingActionError(err instanceof Error ? err : "Failed to mark expense as paid"),
-      );
+      pushToast({
+        title: "Mark Paid Failed",
+        body: toUserFacingActionError(
+          err instanceof Error ? err : "Failed to mark expense as paid",
+        ),
+        variant: "error",
+      });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleDelete(expense: ExpenseRecord) {
+    setSaving(true);
+    try {
+      const res = await fetch("/api/expenses", {
+        method: "DELETE",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: expense.id, type: expense.type }),
+      });
+      const json = await readResponseJson<{ success: boolean; message?: string }>(res, "action");
+      if (!res.ok || !json.success) {
+        throw new Error(json.message ?? "Failed to delete expense");
+      }
+      if (editingId === expense.id) {
+        setShowForm(false);
+        resetForm();
+      }
+      setPendingDelete(null);
+      pushToast({
+        title: "Expense Deleted",
+        body: `“${expense.title}” was deleted.`,
+        variant: "success",
+      });
+      await loadExpenses();
+    } catch (err) {
+      pushToast({
+        title: "Delete Failed",
+        body: toUserFacingActionError(err instanceof Error ? err : "Failed to delete expense"),
+        variant: "error",
+      });
     } finally {
       setSaving(false);
     }
@@ -340,12 +401,15 @@ export default function ExpensesPage() {
     if (!rejectingExpense) return;
     const reason = rejectionReason.trim();
     if (!reason) {
-      setError("Rejection reason is required.");
+      pushToast({
+        title: "Rejection Reason Required",
+        body: "Please enter a reason before rejecting this expense.",
+        variant: "error",
+      });
       return;
     }
 
     setSaving(true);
-    setError(null);
     try {
       const res = await fetch("/api/expenses", {
         method: "PATCH",
@@ -368,9 +432,18 @@ export default function ExpensesPage() {
       }
       setRejectingExpense(null);
       setRejectionReason("");
+      pushToast({
+        title: "Expense Rejected",
+        body: "The expense was rejected.",
+        variant: "success",
+      });
       await loadExpenses();
     } catch (err) {
-      setError(toUserFacingActionError(err instanceof Error ? err : "Failed to reject expense"));
+      pushToast({
+        title: "Reject Failed",
+        body: toUserFacingActionError(err instanceof Error ? err : "Failed to reject expense"),
+        variant: "error",
+      });
     } finally {
       setSaving(false);
     }
@@ -393,11 +466,18 @@ export default function ExpensesPage() {
         status: expense.status,
         notes:
           expense.status === EXPENSE_STATUS.REJECTED && expense.rejectionReason
-            ? `Rejected: ${expense.rejectionReason}`
+            ? expense.rejectionReason
             : expense.notes || "—",
         createdBy: expense.createdBy || "—",
       })),
     [expenses],
+  );
+
+  const totalPages = Math.max(1, Math.ceil(tableRows.length / DEFAULT_PAGE_SIZE));
+  const currentPage = Math.min(page, totalPages);
+  const paginatedRows = useMemo(
+    () => tableRows.slice((currentPage - 1) * DEFAULT_PAGE_SIZE, currentPage * DEFAULT_PAGE_SIZE),
+    [tableRows, currentPage],
   );
 
   const columns: Column<TableRow>[] = useMemo(
@@ -428,8 +508,29 @@ export default function ExpensesPage() {
         render: (row) => {
           const expense = expenses.find((item) => item.id === row.id);
           if (!expense) return <span className="text-ex-muted">—</span>;
-          if (expense.status !== EXPENSE_STATUS.PENDING) {
-            return <span className="text-ex-muted text-xs">{expense.status}</span>;
+          if (expense.status === EXPENSE_STATUS.PAID) {
+            return (
+              <span className="text-ex-primary flex w-8 items-center justify-center text-sm font-medium">
+                -
+              </span>
+            );
+          }
+          if (expense.status === EXPENSE_STATUS.REJECTED) {
+            return (
+              <div className="flex flex-wrap items-center gap-2">
+                {/* <span className="text-ex-muted text-xs">{expense.status}</span> */}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="text-rose-600 hover:text-rose-700 dark:text-rose-400"
+                  disabled={saving}
+                  onClick={() => setPendingDelete(expense)}
+                >
+                  <Trash2 className="size-4" />
+                </Button>
+              </div>
+            );
           }
           return (
             <div className="flex flex-wrap gap-2">
@@ -440,7 +541,6 @@ export default function ExpensesPage() {
                 disabled={saving}
                 onClick={() => {
                   setPendingMarkPaid(expense);
-                  setError(null);
                 }}
               >
                 <CheckCircle2 className="size-4" />
@@ -464,11 +564,21 @@ export default function ExpensesPage() {
                 onClick={() => {
                   setRejectingExpense(expense);
                   setRejectionReason("");
-                  setError(null);
                 }}
               >
                 <XCircle className="size-4" />
                 Reject
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="text-rose-600 hover:text-rose-700 dark:text-rose-400"
+                disabled={saving}
+                onClick={() => setPendingDelete(expense)}
+              >
+                <Trash2 className="size-4" />
+                Delete
               </Button>
             </div>
           );
@@ -515,15 +625,6 @@ export default function ExpensesPage() {
         actions={
           <div className="flex flex-wrap gap-2">
             <Button
-              variant="outline"
-              size="md"
-              onClick={() => void loadExpenses()}
-              disabled={loading || saving}
-            >
-              <RefreshCw className={`size-4 ${loading ? "animate-spin" : ""}`} />
-              Refresh
-            </Button>
-            <Button
               size="md"
               onClick={() => {
                 if (showForm) {
@@ -537,17 +638,20 @@ export default function ExpensesPage() {
               disabled={saving}
             >
               {showForm ? <X className="size-4" /> : <Plus className="size-4" />}
-              {showForm ? "Close Form" : "Add Expense"}
+              {showForm ? "Close Form" : "Add Expenses"}
+            </Button>
+            <Button
+              variant="outline"
+              size="md"
+              onClick={() => void loadExpenses()}
+              disabled={loading || saving}
+            >
+              <RefreshCw className={`size-4 ${loading ? "animate-spin" : ""}`} />
+              Refresh
             </Button>
           </div>
         }
       />
-
-      {error ? (
-        <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-700 dark:text-rose-300">
-          {error}
-        </div>
-      ) : null}
 
       <div className="flex flex-wrap items-center gap-2">
         {(
@@ -562,7 +666,10 @@ export default function ExpensesPage() {
             type="button"
             size="md"
             variant={typeFilter === tab.value ? "primary" : "outline"}
-            onClick={() => setTypeFilter(tab.value)}
+            onClick={() => {
+              setTypeFilter(tab.value);
+              setPage(1);
+            }}
             disabled={loading || saving}
             className="h-10 w-36"
           >
@@ -575,7 +682,7 @@ export default function ExpensesPage() {
           periods={periods}
           allowAllMonths
           hideLabel
-          label="Period"
+          label="Time"
           className="w-36"
           onChange={handleFilterPeriodChange}
         />
@@ -583,24 +690,24 @@ export default function ExpensesPage() {
 
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard
-          label="Period"
+          label="Time"
           value={periodLabel}
-          hint={`${summary.pendingCount} pending · ${summary.paidCount} paid`}
+          hint={`${summary.pendingCount} Pending · ${summary.paidCount} Paid`}
         />
         <StatCard
           label="Total Paid"
           value={formatInr(summary.totalPaid)}
-          hint="Settled expenses only"
+          hint="Settled Expenses Only"
         />
         <StatCard
-          label="Default total"
+          label="Default Total"
           value={formatInr(summary.defaultTotal)}
-          hint="Pending default expenses"
+          hint="Pending Default Expenses"
         />
         <StatCard
-          label="Recurring total"
+          label="Recurring Total"
           value={formatInr(summary.recurringTotal)}
-          hint="Pending recurring expenses"
+          hint="Pending Recurring Expenses"
         />
       </div>
 
@@ -608,26 +715,25 @@ export default function ExpensesPage() {
         <Card>
           <CardHeader>
             <CardTitle className="text-base">
-              Reject expense — {rejectingExpense.title} ({formatInr(rejectingExpense.amount)})
+              Reject Expense — {rejectingExpense.title} ({formatInr(rejectingExpense.amount)})
             </CardTitle>
           </CardHeader>
           <CardContent>
             <form onSubmit={(e) => void handleRejectSubmit(e)} className="space-y-4">
               <div className="space-y-2">
-                <Label htmlFor="rejection-reason">Rejection reason</Label>
+                <Label htmlFor="rejection-reason">Rejection Reason</Label>
                 <Textarea
                   id="rejection-reason"
                   required
                   value={rejectionReason}
                   onChange={(e) => setRejectionReason(e.target.value)}
-                  placeholder="Why is this expense being rejected?"
                   disabled={saving}
                   rows={3}
                 />
               </div>
               <div className="flex flex-wrap gap-2">
                 <Button type="submit" variant="danger" disabled={saving}>
-                  {saving ? "Rejecting…" : "Confirm reject"}
+                  {saving ? "Rejecting…" : "Confirm Reject"}
                 </Button>
                 <Button
                   type="button"
@@ -650,14 +756,14 @@ export default function ExpensesPage() {
         <Card>
           <CardHeader>
             <CardTitle className="text-base">
-              {editingId ? "Edit expense" : "Add expense"}
+              {editingId ? "Edit Expense" : "Add Expense"}
             </CardTitle>
           </CardHeader>
           <CardContent>
             <form onSubmit={(e) => void handleSubmit(e)} className="space-y-5">
               <div className="grid gap-4 sm:grid-cols-2">
                 <div className="space-y-2">
-                  <Label htmlFor="expense-type">Type</Label>
+                  <Label htmlFor="expense-type">Expense Type</Label>
                   <Select
                     id="expense-type"
                     value={formType}
@@ -708,17 +814,12 @@ export default function ExpensesPage() {
 
               {category === "Other" ? (
                 <div className="space-y-2">
-                  <Label htmlFor="expense-custom-category">Custom category</Label>
+                  <Label htmlFor="expense-custom-category">Custom Category</Label>
                   <Input
                     id="expense-custom-category"
                     required
                     value={customCategory}
                     onChange={(e) => setCustomCategory(e.target.value)}
-                    placeholder={
-                      formType === EXPENSE_TYPES.DEFAULT
-                        ? "e.g. Water bill, Internet"
-                        : "e.g. Cleaning service"
-                    }
                     disabled={saving}
                   />
                 </div>
@@ -732,7 +833,6 @@ export default function ExpensesPage() {
                     required
                     value={title}
                     onChange={(e) => setTitle(e.target.value)}
-                    placeholder="e.g. electricity bill"
                     disabled={saving}
                   />
                 </div>
@@ -798,7 +898,7 @@ export default function ExpensesPage() {
 
               {formType === EXPENSE_TYPES.DEFAULT ? (
                 <div className="space-y-2">
-                  <Label htmlFor="expense-due-date">Due date</Label>
+                  <Label htmlFor="expense-due-date">Due Date</Label>
                   <DateInput
                     id="expense-due-date"
                     required
@@ -817,7 +917,7 @@ export default function ExpensesPage() {
               ) : null}
 
               <div className="space-y-2">
-                <Label htmlFor="expense-payment-mode">Payment mode</Label>
+                <Label htmlFor="expense-payment-mode">Payment Mode</Label>
                 <Select
                   id="expense-payment-mode"
                   value={paymentMode}
@@ -839,7 +939,6 @@ export default function ExpensesPage() {
                   id="expense-notes"
                   value={notes}
                   onChange={(e) => setNotes(e.target.value)}
-                  placeholder="Vendor, invoice number, payment mode…"
                   disabled={saving}
                   rows={3}
                 />
@@ -847,7 +946,7 @@ export default function ExpensesPage() {
 
               <div className="flex flex-wrap gap-2">
                 <Button type="submit" disabled={saving}>
-                  {saving ? "Saving…" : editingId ? "Update expense" : "Save expense"}
+                  {saving ? "Saving…" : editingId ? "Update Expense" : "Save Expense"}
                 </Button>
                 <Button
                   type="button"
@@ -868,22 +967,60 @@ export default function ExpensesPage() {
 
       <Card>
         <CardHeader className="border-0 pb-0">
-          <CardTitle className={cn("text-ex-secondary text-base")}>Expense list</CardTitle>
+          <CardTitle className={cn("text-ex-secondary text-base")}>Expense List</CardTitle>
         </CardHeader>
-        <CardContent>
+        <CardContent className="space-y-4">
           <DataTable
             columns={columns}
-            rows={tableRows}
+            rows={paginatedRows}
             loading={loading}
-            emptyTitle="No expenses found"
+            emptyTitle="No Expenses Found"
             emptyDescription="No expenses match this type, month, and year filter."
           />
+          {!loading && tableRows.length > DEFAULT_PAGE_SIZE ? (
+            <Pagination
+              pagination={{
+                page: currentPage,
+                totalPages,
+                total: tableRows.length,
+                pageSize: DEFAULT_PAGE_SIZE,
+              }}
+              onPageChange={setPage}
+              itemLabel="Expenses"
+            />
+          ) : null}
         </CardContent>
       </Card>
 
       <ConfirmationDialog
+        open={Boolean(pendingDelete)}
+        title="Delete Expense?"
+        description={
+          pendingDelete ? (
+            <>
+              Permanently delete{" "}
+              <span className="text-ex-primary font-medium">“{pendingDelete.title}”</span> (
+              {formatInr(pendingDelete.amount)}, {pendingDelete.category})? This cannot be undone.
+            </>
+          ) : (
+            ""
+          )
+        }
+        confirmText="Delete"
+        busy={saving}
+        busyText="Deleting…"
+        icon={<Trash2 className="size-5 text-white" aria-hidden />}
+        onCancel={() => {
+          if (!saving) setPendingDelete(null);
+        }}
+        onConfirm={() => {
+          if (pendingDelete) void handleDelete(pendingDelete);
+        }}
+      />
+
+      <ConfirmationDialog
         open={Boolean(pendingMarkPaid)}
-        title="Mark expense as paid?"
+        title="Mark Expense as Paid?"
         description={
           pendingMarkPaid ? (
             <>
@@ -894,7 +1031,7 @@ export default function ExpensesPage() {
             ""
           )
         }
-        confirmText="Mark paid"
+        confirmText="Mark Paid"
         confirmVariant="primary"
         busy={saving}
         busyText="Marking…"

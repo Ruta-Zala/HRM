@@ -41,6 +41,7 @@ function docToRequest(id: string, data: Record<string, unknown>): OvertimeReques
     reviewedBy: String(data.reviewedBy ?? ""),
     reviewedDate: String(data.reviewedDate ?? ""),
     createdAt: String(data.createdAt ?? ""),
+    requestedByRole: String(data.requestedByRole ?? "").trim(),
     sheetRow: 0,
   };
 }
@@ -58,11 +59,20 @@ export async function listOvertimeRequestsFirestore(options: {
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
+export async function getOvertimeRequestByIdFirestore(
+  id: string,
+): Promise<OvertimeRequest | null> {
+  const snap = await overtimeCollection().doc(id).get();
+  if (!snap.exists) return null;
+  return docToRequest(snap.id, snap.data() as Record<string, unknown>);
+}
+
 export async function createOvertimeRequestFirestore(params: {
   employee: AttendanceEmployeeContext;
   date: string;
   overtime: string;
   comment?: string;
+  requestedByRole: string;
 }): Promise<OvertimeRequest> {
   if (!hasPositiveOvertime(params.overtime)) {
     throw new Error("Overtime request can only be raised for positive overtime");
@@ -91,6 +101,7 @@ export async function createOvertimeRequestFirestore(params: {
     reviewedBy: "",
     reviewedDate: "",
     createdAt,
+    requestedByRole: params.requestedByRole.trim(),
     sheetRow: 0,
   };
 
@@ -109,7 +120,10 @@ export async function createOvertimeRequestFirestore(params: {
 
 export async function reviewOvertimeRequestFirestore(params: {
   id: string;
-  status: typeof OVERTIME_REQUEST_STATUS.APPROVED | typeof OVERTIME_REQUEST_STATUS.REJECTED;
+  status:
+    | typeof OVERTIME_REQUEST_STATUS.APPROVED
+    | typeof OVERTIME_REQUEST_STATUS.REJECTED
+    | typeof OVERTIME_REQUEST_STATUS.CANCELLED;
   remarks?: string;
   reviewerName: string;
 }): Promise<OvertimeRequest> {
@@ -123,9 +137,18 @@ export async function reviewOvertimeRequestFirestore(params: {
   if (!request) {
     throw new Error("Overtime request not found");
   }
-  if (request.status !== OVERTIME_REQUEST_STATUS.PENDING) {
+
+  if (params.status === OVERTIME_REQUEST_STATUS.CANCELLED) {
+    if (request.status !== OVERTIME_REQUEST_STATUS.APPROVED) {
+      throw new Error("Only approved overtime can be cancelled");
+    }
+    if (!(params.remarks ?? "").trim()) {
+      throw new Error("Remarks are required when cancelling approved overtime");
+    }
+  } else if (request.status !== OVERTIME_REQUEST_STATUS.PENDING) {
     throw new Error("Overtime request already reviewed");
   }
+
   if (params.status === OVERTIME_REQUEST_STATUS.REJECTED && !(params.remarks ?? "").trim()) {
     throw new Error("Remarks are required when rejecting overtime");
   }
@@ -141,15 +164,21 @@ export async function reviewOvertimeRequestFirestore(params: {
   };
 
   await ref.set(updated);
+
+  const attendanceApproval =
+    params.status === OVERTIME_REQUEST_STATUS.APPROVED
+      ? OVERTIME_APPROVAL.ACCEPTED
+      : params.status === OVERTIME_REQUEST_STATUS.REJECTED
+        ? OVERTIME_APPROVAL.REJECTED
+        : OVERTIME_APPROVAL.NOT_CONSIDERED;
+
   await getAttendanceRepository().updateOvertimeApproval(
     {
       employeeId: request.employeeId,
       spreadsheetId: request.attendanceSpreadsheetId,
     },
     request.date,
-    params.status === OVERTIME_REQUEST_STATUS.APPROVED
-      ? OVERTIME_APPROVAL.ACCEPTED
-      : OVERTIME_APPROVAL.REJECTED,
+    attendanceApproval,
   );
 
   return updated;

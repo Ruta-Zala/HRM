@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
+import { useNotifications } from "@/contexts/notifications-provider";
 import {
   WORK_MODE,
   WORK_MODE_OPTIONS,
@@ -14,7 +15,6 @@ import {
 } from "@/lib/attendance/constants";
 import type { AttendanceHistoryRow } from "@/lib/attendance/client";
 import { clockToTimeInput, localTodayIso } from "@/lib/attendance/manual-entry";
-import { toUserFacingActionError } from "@/lib/api/user-facing-error";
 
 export type HrAttendanceFormValues = {
   date: string;
@@ -76,22 +76,25 @@ export function HrAttendanceForm({
   onSubmit,
   onCancel,
 }: HrAttendanceFormProps) {
+  const { pushToast } = useNotifications();
   const [form, setForm] = useState(() => buildInitialForm(initialDate, initialRow));
-  const [error, setError] = useState<string | null>(null);
   const maxDate = localTodayIso();
   const punchOptional = isPunchOptionalWorkMode(form.workMode);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    setError(null);
     if (form.date > maxDate) {
-      setError("Future dates are not allowed. Choose today or an earlier date.");
+      pushToast({
+        title: "Invalid Date",
+        body: "Future dates are not allowed. Choose today or an earlier date.",
+        variant: "error",
+      });
       return;
     }
     try {
       await onSubmit(form);
-    } catch (err) {
-      setError(toUserFacingActionError(err));
+    } catch {
+      // Parent (attendance history page) already shows a toaster for save failures.
     }
   }
 
@@ -102,7 +105,7 @@ export function HrAttendanceForm({
     >
       <div>
         <h3 className="text-ex-primary text-base font-semibold">
-          {initialRow ? "Edit attendance" : "Add attendance"}
+          {initialRow ? "Edit Attendance" : "Add Attendance"}
         </h3>
         {employeeLabel ? <p className="text-ex-muted mt-1 text-sm">For {employeeLabel}</p> : null}
       </div>
@@ -123,7 +126,7 @@ export function HrAttendanceForm({
           />
         </div>
         <div className="space-y-2">
-          <Label htmlFor="hr-attendance-work-mode">Work mode</Label>
+          <Label htmlFor="hr-attendance-work-mode">Work Mode</Label>
           <Select
             id="hr-attendance-work-mode"
             value={form.workMode}
@@ -155,7 +158,7 @@ export function HrAttendanceForm({
         {!punchOptional ? (
           <>
             <div className="space-y-2">
-              <Label htmlFor="hr-attendance-punch-in">Punch in</Label>
+              <Label htmlFor="hr-attendance-punch-in">Punch In</Label>
               <Input
                 id="hr-attendance-punch-in"
                 type="time"
@@ -165,7 +168,7 @@ export function HrAttendanceForm({
               />
             </div>
             <div className="space-y-2">
-              <Label htmlFor="hr-attendance-punch-out">Punch out</Label>
+              <Label htmlFor="hr-attendance-punch-out">Punch Out</Label>
               <Input
                 id="hr-attendance-punch-out"
                 type="time"
@@ -175,7 +178,7 @@ export function HrAttendanceForm({
               />
             </div>
             <div className="space-y-2">
-              <Label htmlFor="hr-attendance-break-start">Break start</Label>
+              <Label htmlFor="hr-attendance-break-start">Break Start</Label>
               <Input
                 id="hr-attendance-break-start"
                 type="time"
@@ -185,7 +188,7 @@ export function HrAttendanceForm({
               />
             </div>
             <div className="space-y-2">
-              <Label htmlFor="hr-attendance-break-end">Break end</Label>
+              <Label htmlFor="hr-attendance-break-end">Break End</Label>
               <Input
                 id="hr-attendance-break-end"
                 type="time"
@@ -204,11 +207,9 @@ export function HrAttendanceForm({
           : "Set punch in/out for missed punches. Break start and end must both be filled to record break time. Working hours and status are recalculated automatically when punch out is set."}
       </p>
 
-      {error ? <p className="text-sm text-red-600 dark:text-red-400">{error}</p> : null}
-
       <div className="flex flex-wrap gap-2">
         <Button type="submit" size="sm" disabled={submitting}>
-          {submitting ? "Saving…" : initialRow ? "Update attendance" : "Save attendance"}
+          {submitting ? "Saving…" : initialRow ? "Update Attendance" : "Save Attendance"}
         </Button>
         {onCancel ? (
           <Button
